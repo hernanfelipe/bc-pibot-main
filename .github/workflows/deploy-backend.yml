@@ -1,0 +1,147 @@
+name: Build & Deploy Backend
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  REGISTRY: labbcch.azurecr.io
+  IMAGE_NAME: pibot-backend
+  ACR_SERVER: labbcch.azurecr.io
+  NAMESPACE: pibot
+  ACR: labbcch.azurecr.io
+  # Kubernetes Cluster
+  KUBE_CONTEXT: ${{ secrets.KUBE_CONTEXT }}
+
+jobs:
+  # ─────────────────────────────────────────────
+  # Job 1: Build & Push image to ACR
+  # ─────────────────────────────────────────────
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: meta
+        run: echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Azure Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            BDE_USER=joseeefcof@gmail.com
+            BDE_PASS=${{ secrets.BDE_PASS }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+
+  # ─────────────────────────────────────────────
+  # Job 2: Deploy to AKS (preprod)
+  # ─────────────────────────────────────────────
+  deploy:
+    needs: build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, dev, linux, preprod]
+    env:
+      KUBECTL: /opt/bin/kubectl
+      IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set kubectl context
+        run: |
+          echo "=== Configurando contexto del cluster ==="
+          /opt/bin/kubectl config use-context ${{ env.KUBE_CONTEXT }}
+          echo "Contexto activo: $(/opt/bin/kubectl config current-context)"
+
+      - name: Verify kubectl connection
+        run: |
+          echo "=== Verificando conexión al cluster ==="
+          /opt/bin/kubectl cluster-info
+          /opt/bin/kubectl get nodes
+
+      - name: Create namespace if not exists
+        run: |
+          /opt/bin/kubectl create namespace ${{ env.NAMESPACE }} --dry-run=client -o yaml | /opt/bin/kubectl apply -f -
+
+      - name: Create/Update application secrets
+        run: |
+          /opt/bin/kubectl create secret generic pibot-backend-secrets \
+            --namespace ${{ env.NAMESPACE }} \
+            --from-literal=AZURE_OPENAI_API_KEY="${{ secrets.AZURE_OPENAI_API_KEY }}" \
+            --from-literal=OPENAI_API_KEY="${{ secrets.AZURE_OPENAI_API_KEY }}" \
+            --from-literal=BDE_PASS="${{ secrets.BDE_PASS }}" \
+            --from-literal=BCCH_PASS="${{ secrets.BCCH_PASS }}" \
+            --from-literal=REDIS_PASS="${{ secrets.REDIS_PASSWORD }}" \
+            --from-literal=REDIS_PASSWORD="${{ secrets.REDIS_PASSWORD }}" \
+            --from-literal=PG_PASSWORD="${{ secrets.PG_PASSWORD }}" \
+            --from-literal=PG_CONNECTION_STRING="${{ secrets.PG_CONNECTION_STRING }}" \
+            --dry-run=client -o yaml | /opt/bin/kubectl apply -f -
+          
+      - name: Replace tokens in manifests
+        run: |
+          export IMAGE_TAG=${{ needs.build.outputs.image_tag }}
+          export ACR_SERVER=${{ env.ACR_SERVER }}
+          export IMAGE_NAME=${{ env.IMAGE_NAME }}
+          
+          # Replace placeholders in all K8s manifests
+          for file in k8s/*.yaml; do
+            envsubst < "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+          done
+
+      - name: Deploy to Kubernetes
+        id: deploy
+        run: |
+          # Apply all manifests
+          /opt/bin/kubectl apply -f k8s/ -n ${{ env.NAMESPACE }}
+          
+          # Wait for backend rollout
+          /opt/bin/kubectl rollout status deployment/pibot-backend -n ${{ env.NAMESPACE }} --timeout=180s
+
+      - name: Verify deployment
+        run: |
+          echo "=== Deployment Status ==="
+          /opt/bin/kubectl get deployments -n ${{ env.NAMESPACE }}
+          
+          echo ""
+          echo "=== Pods Status ==="
+          /opt/bin/kubectl get pods -n ${{ env.NAMESPACE }}
+          
+          echo ""
+          echo "=== Services ==="
+          /opt/bin/kubectl get services -n ${{ env.NAMESPACE }}
+          
+          echo ""
+          echo "=== Recent Events ==="
+          /opt/bin/kubectl get events -n ${{ env.NAMESPACE }} --sort-by='.lastTimestamp' | tail -10
+
+  # ─────────────────────────── Job 3: Rollback ────────────────────────
+  rollback:
+    needs: deploy
+    if: failure() && github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, dev, linux, preprod]
+    env:
+      KUBECTL: /opt/bin/kubectl
+    steps:
+      - name: Rollback deployment
+        run: |
+          /opt/bin/kubectl rollout undo deployment/pibot-backend -n ${{ env.NAMESPACE }}
+          /opt/bin/kubectl rollout status deployment/pibot-backend -n ${{ env.NAMESPACE }} --timeout=120s

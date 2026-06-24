@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pibot-backend
+  namespace: pibot
+  labels:
+    app: pibot-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pibot-backend
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: pibot-backend
+    spec:
+      containers:
+        - name: pibot-backend
+          image: labbcch.azurecr.io/pibot-backend:${IMAGE_TAG}
+          ports:
+            - containerPort: 80
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: pibot-backend-config
+            - secretRef:
+                name: pibot-backend-secrets
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 80
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 80
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+      restartPolicy: Always
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pibot-backend
+  namespace: pibot
+  labels:
+    app: pibot-backend
+spec:
+  type: ClusterIP
+  selector:
+    app: pibot-backend
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      protocol: TCP

@@ -1,0 +1,65 @@
+# docker-compose.yml
+# PIBot – separated backend & frontend containers
+
+services:
+  # ── Backend: FastAPI + LangGraph orchestrator ──
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        - BDE_USER=${BDE_USER}
+        - BDE_PASS=${BDE_PASS}
+    image: pibot-backend:latest
+    container_name: pibot-backend
+    ports:
+      - "${BACKEND_PORT:-8512}:${BACKEND_PORT:-8512}"
+    env_file:
+      - .env
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - BACKEND_PORT=${BACKEND_PORT:-8512}
+      - CORS_ORIGINS=http://localhost:${FRONTEND_PORT:-8513},http://frontend:${FRONTEND_PORT:-8513}
+      - PG_FORCE_LOCALHOST=0
+      - PG_DSN=postgresql://postgres:postgres@pibot-postgres:5432/pibot
+      - REDIS_URL=redis://default:${REDIS_PASS}@redis-pibot:6379/0
+    networks:
+      - default
+      - pibot-db
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${BACKEND_PORT:-8512}/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # ── Frontend: React (nginx) ──
+  frontend:
+    build:
+      context: ../bc-pibot-front
+      dockerfile: Dockerfile
+      args:
+        - BACKEND_HOST=backend
+        - BACKEND_PORT=${BACKEND_PORT:-8512}
+        - FRONTEND_PORT=${FRONTEND_PORT:-8513}
+    image: pibot-frontend:latest
+    container_name: pibot-frontend
+    ports:
+      - "${FRONTEND_PORT:-8513}:${FRONTEND_PORT:-8513}"
+    depends_on:
+      - backend
+    networks:
+      - default
+      - pibot-db
+    restart: unless-stopped
+
+# NOTE: PostgreSQL and Redis are managed in a separate repo:
+# https://github.com/BancoCentraldeChile/bc-pibot-db
+# Ensure they are running before starting this stack.
+# Backend connects via PG_DSN and REDIS_URL env vars from .env
+
+networks:
+  pibot-db:
+    external: true
+    name: bc-pibot-db-main_default

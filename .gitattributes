@@ -1,0 +1,5 @@
+# Ensure shell scripts always use LF (required inside Linux containers)
+*.sh text eol=lf
+
+# Default: normalize line endings on checkout
+* text=auto

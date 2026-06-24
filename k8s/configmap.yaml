@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pibot-backend-config
+  namespace: pibot
+  labels:
+    app: pibot-backend
+data:
+  LOG_LEVEL: "INFO"
+  BACKEND_PORT: "80"
+  CORS_ORIGINS: "https://pibot.labbcch.local"
+  BOT_NAME: "PIBot"
+  DEBUG: "false"
+  RAG_ENABLED: "true"
+  RAG_BACKEND: "pgvector"
+  RAG_PGVECTOR_COLLECTION: "methodology"
+  USE_AZURE: "true"
+  AZURE_OPENAI_ENDPOINT: "https://bc-pibot.cognitiveservices.azure.com/"
+  AZURE_OPENAI_DEPLOYMENT: "gpt-5.4-mini"
+  AZURE_OPENAI_EMBEDDINGS_DEPLOYMENT: "text-embedding-3-large"
+  AZURE_OPENAI_API_VERSION: "2024-12-01-preview"
+  BDE_TIMEOUT_SEC: "15"
+  BDE_USER: "joseeefcof@gmail.com"
+  BCCH_USER: "joseeefcof@gmail.com"
+  BDE_BASE_URL: "https://si3.bcentral.cl/SieteRestWS/SieteRestWS.ashx"
+  USE_REDIS_CACHE: "true"
+  REDIS_USER: "default"
+  REQUIRE_PG_MEMORY: "true"
+  PREDICT_URL: "http://pibert-api/predict"
+  INGEST_ON_START: "0"
+  SSL_VERIFY: "false"
+  PG_FORCE_LOCALHOST: "0"
+  
+  # agregados mcerna
+  OPENAI_MODEL: "gpt-5.4-mini"
+  OPENAI_EMBEDDINGS_MODEL: "text-embedding-3-large"
+  PG_DSN: "postgresql://postgres:postgres@pibot-postgres:5432/pibot"
+  REDIS_URL: "redis://default:${REDIS_PASS}@pibot-redis:6379/0"
+  RUN_MAIN_LOG: "true"
