@@ -27,8 +27,8 @@ GRAPH_NAME = "pibot_trace_graph"
 API_CALL_NOTE = (
     "Este script usa build_graph (mismo flujo que Streamlit). "
     "La clasificación puede llamar a APIs externas en "
-    "orchestrator/classifier/classifier_agent._classify_with_jointbert() "
-    "(post_json a PREDICT_URL e INTENT_CLASSIFIER_URL) si USE_JOINTBERT_CLASSIFIER=false."
+    "orchestrator/classifier/classifier_agent._classify_via_predict_api() "
+    "(post_json a PREDICT_URL e INTENT_CLASSIFIER_URL)."
 )
 
 NODE_DESCRIPTIONS = {

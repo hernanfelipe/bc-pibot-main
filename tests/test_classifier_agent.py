@@ -19,14 +19,17 @@ def test_predict_raw_uses_interpretation(monkeypatch):
     monkeypatch.setattr(ca, "PREDICT_URL", "predict-url")
     monkeypatch.setattr(ca, "post_json", fake_post_json)
 
-    result = ca._classify_with_jointbert("q")
+    result = ca._classify_via_predict_api("q")
 
     assert result.predict_raw["text"] == predict_response["text"]
     assert result.predict_raw["interpretation"]["text"] == predict_response["interpretation"]["text"]
     assert result.words == predict_response["interpretation"]["words"]
     assert result.slot_tags == predict_response["interpretation"]["slot_tags"]
     assert result.entities["indicator"] == ["imacec"]
-    assert result.entities["frequency"] == ["m"]
+    # Tras el refactor el clasificador ya NO muta las entidades crudas; el default
+    # de frecuencia para IMACEC (→ 'm') se aplica downstream en normalize_entities,
+    # por lo que vive en result.normalized, no en result.entities.
+    assert result.normalized["frequency"] == ["m"]
     assert result.predict_raw["interpretation"]["entities_normalized"]["indicator"] == ["imacec"]
     assert result.text == "interp-text"
 
@@ -49,7 +52,7 @@ def test_macro_zero_from_intent_api_is_not_overwritten_by_routing(monkeypatch):
     monkeypatch.setattr(ca, "PREDICT_URL", "predict-url")
     monkeypatch.setattr(ca, "post_json", fake_post_json)
 
-    result = ca._classify_with_jointbert("q")
+    result = ca._classify_via_predict_api("q")
 
     assert result.macro == 1
     assert result.intent == "value"
@@ -81,7 +84,7 @@ def test_keeps_other_when_intent_api_says_other_even_with_predict_value(monkeypa
     monkeypatch.setattr(ca, "PREDICT_URL", "predict-url")
     monkeypatch.setattr(ca, "post_json", fake_post_json)
 
-    result = ca._classify_with_jointbert("q")
+    result = ca._classify_via_predict_api("q")
 
     assert result.intent == "value"
     assert result.macro == 1
@@ -115,7 +118,7 @@ def test_non_value_intent_keeps_empty_indicator_when_frequency_missing(monkeypat
     monkeypatch.setattr(ca, "PREDICT_URL", "predict-url")
     monkeypatch.setattr(ca, "post_json", fake_post_json)
 
-    result = ca._classify_with_jointbert("q")
+    result = ca._classify_via_predict_api("q")
 
     assert result.intent == "methodology"
     assert result.entities["indicator"] == []
@@ -149,6 +152,6 @@ def test_req_form_point_is_coerced_to_range_when_period_spans_multiple_quarters(
     monkeypatch.setattr(ca, "PREDICT_URL", "predict-url")
     monkeypatch.setattr(ca, "post_json", fake_post_json)
 
-    result = ca._classify_with_jointbert("q")
+    result = ca._classify_via_predict_api("q")
 
     assert result.req_form == "range"

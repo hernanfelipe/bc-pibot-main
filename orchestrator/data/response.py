@@ -27,6 +27,7 @@ import os
 import re
 import time
 from dataclasses import asdict
+from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from langgraph.types import StreamWriter
@@ -63,15 +64,20 @@ from orchestrator.data._instructions import (
     _build_specific_contribution_directness_instruction,
     _build_special_query_mapping_instruction,
     _build_value_no_rescale_instruction,
+    _humanize_activity_label,
+    _is_historical_pib_range,
+    _is_level_only_query,
     _is_participation_cuadro,
     _is_participation_level_query,
     _is_specific_contribution_query,
 )
+from orchestrator.data._helpers import build_target_series_url
 from orchestrator.data._prefetch import (
     _build_level_prefetch_messages,
     _build_share_prefetch_messages,
+    _pick_level_target_series,
 )
-from orchestrator.data._prompt import _build_initial_messages
+from orchestrator.data._prompt import SYSTEM_PROMPT, _build_initial_messages
 from orchestrator.data._tools import (
     TOOLS,
     _sanitize_contribution_tool_result,

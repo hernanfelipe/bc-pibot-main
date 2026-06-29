@@ -21,10 +21,6 @@ logger = logging.getLogger(__name__)
 PREDICT_TIMEOUT_SECONDS = float(os.getenv("PREDICT_TIMEOUT_SECONDS", "10"))
 
 
-def _use_local_jointbert() -> bool:
-    return os.getenv("USE_JOINTBERT_CLASSIFIER", "false").lower() in {"1", "true", "yes", "on"}
-
-
 # ============================================================
 # DATA CLASSES
 # ============================================================
@@ -154,11 +150,8 @@ def _coerce_entities_payload(entities_payload: Any) -> Dict[str, List[str]]:
     return coerced
 
 
-def _classify_with_jointbert(question: str) -> ClassificationResult:
-    """Clasificación usando la API remota ``PREDICT_URL``."""
-    if _use_local_jointbert():
-        logger.warning("USE_JOINTBERT_CLASSIFIER enabled but local classifier is unavailable; using API flow")
-
+def _classify_via_predict_api(question: str) -> ClassificationResult:
+    """Clasificación usando la API remota ``PREDICT_URL`` (microservicio intent-api)."""
     predict_payload = {"text": question}
     predict_result = post_json(PREDICT_URL, predict_payload, timeout=PREDICT_TIMEOUT_SECONDS)
     logger.debug("[PREDICT_API] response=%s", predict_result)
@@ -272,37 +265,15 @@ def _classify_with_jointbert(question: str) -> ClassificationResult:
         predict_raw=predict_raw_for_state,
     )
 
-def classify_question_with_history(
-    question: str, history: Optional[List[Dict[str, str]]]
-) -> Tuple[ClassificationResult, str]:
-    """Clasificación y construcción de history_text."""
-    
-    t_start = time.perf_counter()
-    logger.info("[CLASSIFICATION] Iniciando clasificación de la consulta | question='%s'", question)
-    try:
-        classification = _classify_with_jointbert(question)
-    except Exception as exc:
-        t_end = time.perf_counter()
-        logger.error("[CLASSIFICATION] ERROR al clasificar | time='%s' | error=%s", t_end - t_start, exc)
-        raise
-    
-    # Extraer indicador normalizado
-    indicator: Optional[str] = None
-    if classification.normalized and isinstance(classification.normalized, dict):
-        indicator = _extract_normalized_scalar(classification.normalized.get('indicator'))
-    
-    t_end = time.perf_counter()
-    logger.info(
-        "[CLASSIFICATION] Clasificación finalizada (%.3fs) | intent=%s | confidence=%.3f | indicator=%s",
-        t_end - t_start,
-        classification.intent,
-        classification.confidence or 0.0,
-        indicator,
-    )
-    
-    
-    # Fallback: asegurarse de que quede registrado en el archivo de log configurado por RUN_MAIN_LOG,
-    # pero sin truncar ni reescribir; solo append.
+def _append_classifier_file_log(
+    classification: ClassificationResult, indicator: Optional[str]
+) -> None:
+    """Append-only del resultado de clasificación al log de ``RUN_MAIN_LOG``.
+
+    Registra ``predict_raw`` y la tabla de parámetros mapeados (PRESENT/MISSING)
+    para trazabilidad. Best-effort: cualquier error se ignora (no debe afectar la
+    clasificación).
+    """
     try:
         logs_dir = os.path.join(os.path.abspath(os.path.dirname(__file__)), "..", "logs")
         os.makedirs(logs_dir, exist_ok=True)
@@ -364,6 +335,36 @@ def classify_question_with_history(
                 f.write(f"{key:<37} | {status:<10} | {value}\n")
     except Exception:
         pass
+
+
+def classify_question_with_history(
+    question: str, history: Optional[List[Dict[str, str]]]
+) -> Tuple[ClassificationResult, str]:
+    """Clasificación y construcción de history_text."""
+    
+    t_start = time.perf_counter()
+    logger.info("[CLASSIFICATION] Iniciando clasificación de la consulta | question='%s'", question)
+    try:
+        classification = _classify_via_predict_api(question)
+    except Exception as exc:
+        t_end = time.perf_counter()
+        logger.error("[CLASSIFICATION] ERROR al clasificar | time='%s' | error=%s", t_end - t_start, exc)
+        raise
+    
+    # Extraer indicador normalizado
+    indicator: Optional[str] = None
+    if classification.normalized and isinstance(classification.normalized, dict):
+        indicator = _extract_normalized_scalar(classification.normalized.get('indicator'))
+    
+    t_end = time.perf_counter()
+    logger.info(
+        "[CLASSIFICATION] Clasificación finalizada (%.3fs) | intent=%s | confidence=%.3f | indicator=%s",
+        t_end - t_start,
+        classification.intent,
+        classification.confidence or 0.0,
+        indicator,
+    )
+    _append_classifier_file_log(classification, indicator)
     history_text = _build_history_text(history)
     return classification, history_text
 
