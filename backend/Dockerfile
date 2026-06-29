@@ -28,7 +28,7 @@ COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/pytho
 COPY --from=builder /usr/local/bin /usr/local/bin
 
 COPY orchestrator/ ./orchestrator/
-COPY config.py registry.py ./
+COPY config.py ./
 
 ARG BDE_USER
 ARG BDE_PASS
@@ -56,10 +56,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 # ── Source code (backend only) ──
-COPY config.py registry.py ./
+COPY config.py ./
 COPY backend/ ./backend/
 COPY orchestrator/ ./orchestrator/
-COPY rules/ ./rules/
 COPY usrfb/ ./usrfb/
 
 # ── Baked data_store from ingest stage ──

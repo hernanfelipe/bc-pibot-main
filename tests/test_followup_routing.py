@@ -46,7 +46,10 @@ def _build_prev_record(*, intent, macro, indicator="imacec", period="2023", freq
     )
 
 
-def test_followup_first_turn_routes_fallback():
+def test_followup_first_turn_ambiguous_routes_out_of_scope():
+    # Followup ambiguo sin indicador resoluble (ni actual ni previo): el gate
+    # Rule05_FueraDeAlcance lo bloquea como out_of_scope (mismo criterio que
+    # tests/test_out_of_scope_gate.py::test_followup_without_prior_indicator_blocks).
     classification = _make_classification(
         intent="value",
         context="followup",
@@ -66,7 +69,7 @@ def test_followup_first_turn_routes_fallback():
         }
     )
 
-    assert result["route_decision"] == "fallback"
+    assert result["route_decision"] == "out_of_scope"
 
 
 def test_followup_first_turn_with_explicit_indicator_routes_data():
@@ -559,7 +562,10 @@ def test_followup_method_without_explicit_indicator_uses_previous_indicator_over
     assert result["entities"][0]["indicator"] == "pib"
 
 
-def test_followup_method_missing_indicator_without_previous_routes_fallback():
+def test_followup_method_missing_indicator_without_previous_routes_out_of_scope():
+    # Followup metodológico sin indicador actual ni previo: el gate
+    # Rule05_FueraDeAlcance lo bloquea como out_of_scope (consistente con
+    # tests/test_out_of_scope_gate.py::test_followup_without_prior_indicator_blocks).
     prev_record = _build_prev_record(intent="method", macro=1, indicator=None)
     classification = _make_classification(
         intent="method",
@@ -580,7 +586,7 @@ def test_followup_method_missing_indicator_without_previous_routes_fallback():
         }
     )
 
-    assert result["route_decision"] == "fallback"
+    assert result["route_decision"] == "out_of_scope"
 
 
 def test_followup_value_without_matching_rule_routes_fallback():

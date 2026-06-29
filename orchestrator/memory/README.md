@@ -40,7 +40,7 @@ compatibilidad, pero el grafo ya no los invoca.
 `session_payload` (suposiciones o preferencias persistidas) por sesión.
 
 Consulta `docs/README_memory.md` para ver el estado de las migraciones (`session_facts` JSONB) y los
-pasos para ejecutar los scripts en `docker/postgres/migrations`.
+pasos para ejecutar los scripts en `docker/postgres/migrations` del repo `bc-pibot-db`.
 
 ## Operación y pruebas
 - `MemoryAdapter.get_backend_status()` expone banderas (`using_pg`, `fallback_sessions`, métricas) que puedes

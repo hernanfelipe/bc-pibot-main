@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from orchestrator.data._business_rules import (
+from orchestrator.rules import (
     ResolvedEntities,
     apply_business_rules,
 )

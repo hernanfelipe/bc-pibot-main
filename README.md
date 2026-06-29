@@ -5,6 +5,11 @@ combinando datos oficiales, RAG con documentos internos y memoria conversacional
 
 **Arquitectura:** React frontend + FastAPI backend con streaming SSE sobre LangGraph.
 
+> **Alcance de este repositorio:** contiene el **backend + orchestrator** (FastAPI + LangGraph).
+> El frontend React vive en el repo hermano `bc-pibot-front` (referenciado como `../bc-pibot-front`
+> en `docker-compose.yml`) y la infraestructura PostgreSQL + Redis en
+> [`bc-pibot-db`](https://github.com/BancoCentraldeChile/bc-pibot-db).
+
 ## Inicio rápido
 
 ### Requisitos
@@ -21,8 +26,8 @@ pip install uv
 uv python install 3.12
 uv sync
 
-# Frontend (Node.js)
-cd frontend
+# Frontend (Node.js) — en el repo hermano bc-pibot-front
+cd ../bc-pibot-front
 npm install
 ```
 
@@ -56,8 +61,8 @@ cp .env.example .env
 # Terminal 1: Backend (FastAPI)
 uvicorn backend.main:app --host 0.0.0.0 --port 8512 --reload --reload-dir backend --reload-dir orchestrator
 
-# Terminal 2: Frontend (Vite dev server)
-cd frontend
+# Terminal 2: Frontend (Vite dev server) — repo hermano bc-pibot-front
+cd ../bc-pibot-front
 npm run dev
 ```
 
@@ -117,23 +122,20 @@ flowchart LR
 ### Estructura de carpetas
 
 ```
-bc-pibot/
-├── docker-compose.yml          ← Orquestación de contenedores
+bc-pibot/  (este repo: backend + orchestrator)
+├── docker-compose.yml          ← Orquestación (backend aquí; frontend desde ../bc-pibot-front)
 ├── backend/
 │   ├── Dockerfile              ← Imagen Python (FastAPI + orchestrator)
 │   ├── main.py                 ← FastAPI app, SSE streaming endpoint
 │   └── requirements.txt        ← Deps backend-only
-├── frontend/
-│   ├── Dockerfile              ← Imagen Node build → nginx
-│   ├── nginx.conf              ← Proxy /api → backend + SPA
-│   ├── package.json
-│   └── src/
-│       ├── App.tsx             ← State + typewriter streaming
-│       ├── lib/api.ts          ← SSE client (fetch + ReadableStream)
-│       └── components/         ← ChatWindow, MessageBubble
-├── orchestrator/               ← LangGraph graph, nodes, LLM, RAG, memory
-├── rules/                      ← Business rules post-processing
-└── config.py                   ← Shared settings
+├── orchestrator/               ← LangGraph graph, nodes, classifier, rules, LLM, RAG, memory
+│   ├── classifier/             ← Clasificación vía API remota (PREDICT_URL)
+│   └── rules/                  ← Reglas de negocio del post-clasificador
+├── tests/  ·  tools/  ·  qa/   ← Pruebas, utilidades de debug y QA automatizado
+├── k8s/  ·  cron/  ·  docs/    ← Manifiestos, jobs y documentación
+└── config.py                   ← Settings compartidos
+
+# Frontend React (SPA + nginx): repo hermano ../bc-pibot-front
 ```
 
 ## Streaming Protocol
@@ -163,16 +165,16 @@ Asegúrate de que estén corriendo antes de iniciar el backend.
 
 ## Flujo de datos + RAG
 1. **Series BCCh**: `get_series.py` usa credenciales BCCh con cache Redis.
-2. **RAG metodológico**: PGVector, FAISS o Azure AI Search. Indexa con `docker/postgres/load_txt_rag.py`.
+2. **RAG metodológico**: PGVector, FAISS o Azure AI Search. Indexa con `docker/postgres/load_txt_rag.py` (en el repo [`bc-pibot-db`](https://github.com/BancoCentraldeChile/bc-pibot-db)).
 3. **Memoria**: `memory/MemoryAdapter` lee/escribe `session_facts` y checkpoints en Postgres.
 
 ## Flujo de trabajo para desarrolladores
 - **Debug streaming**: `tools/debug_graph_stream.py`, `tools/debug_llm_stream.py`
 - **Pruebas**: `uv run pytest tests/`
-- **Build frontend**: `cd frontend && npm run build` (output en `dist/`)
+- **Build frontend**: en el repo hermano `../bc-pibot-front` (`npm run build`, output en `dist/`)
 
 ## Documentación relacionada
 - `orchestrator/README.md`: detalle del grafo, intents y configuración
 - `backend/README.md`: endpoints API y protocolo SSE
-- `frontend/README.md`: setup del frontend React
-- `docker/README.md`: stack local (Postgres, Redis)
+- `docs/DEPLOY_DOCKER.md`: despliegue con Docker Compose
+- Frontend React: repo hermano `bc-pibot-front` · Postgres/Redis: `bc-pibot-db`

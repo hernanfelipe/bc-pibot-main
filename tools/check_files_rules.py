@@ -4,10 +4,8 @@
 Verifica que los siguientes módulos existan y cumplan el contrato esperado
 antes de promover el código a otra rama / repositorio:
 
-  1. rules.post_classifier        → API consolidada (predicates + reglas).
-  2. orchestrator.data._business_rules
-                                  → shim re-export de rules.post_classifier.
-  3. orchestrator.data.response   → SYSTEM_PROMPT + builders críticos
+  1. orchestrator.rules           → API consolidada (predicates + reglas).
+  2. orchestrator.data.response   → SYSTEM_PROMPT + builders críticos
                                     (incluye apertura literal de
                                     CONTRIBUCIÓN GRUPAL).
 
@@ -58,11 +56,6 @@ POST_CLASSIFIER_SYMBOLS = [
     "_rule_assign_price",
     "_rule_pib_hist_flag",
     "_rule_redirect_pib_monthly_to_quarterly",
-]
-
-BUSINESS_RULES_SHIM_SYMBOLS = [
-    "ResolvedEntities",
-    "apply_business_rules",
 ]
 
 RESPONSE_SYMBOLS = [
@@ -122,9 +115,9 @@ def _check_regex_compilable(mod, attr: str) -> bool:
 
 
 def _check_post_classifier() -> ModuleResult:
-    res = ModuleResult(name="rules.post_classifier")
+    res = ModuleResult(name="orchestrator.rules")
     try:
-        mod = importlib.import_module("rules.post_classifier")
+        mod = importlib.import_module("orchestrator.rules")
     except Exception as exc:  # pragma: no cover
         res.ok = False
         res.error = f"import error: {exc}"
@@ -145,31 +138,6 @@ def _check_post_classifier() -> ModuleResult:
     ):
         if hasattr(mod, rx) and not _check_regex_compilable(mod, rx):
             res.missing_anchors.append(f"{rx}: no es re.Pattern compilado")
-
-    res.ok = not res.missing_symbols and not res.missing_anchors
-    return res
-
-
-def _check_business_rules_shim() -> ModuleResult:
-    res = ModuleResult(name="orchestrator.data._business_rules")
-    try:
-        mod = importlib.import_module("orchestrator.data._business_rules")
-    except Exception as exc:
-        res.ok = False
-        res.error = f"import error: {exc}"
-        return res
-
-    res.missing_symbols = _check_symbols(mod, BUSINESS_RULES_SHIM_SYMBOLS)
-
-    # Verificar que sea efectivamente shim del nuevo módulo.
-    try:
-        from rules.post_classifier import ResolvedEntities as _RE_canon
-        if getattr(mod, "ResolvedEntities", None) is not _RE_canon:
-            res.missing_anchors.append(
-                "ResolvedEntities en shim no apunta a rules.post_classifier.ResolvedEntities"
-            )
-    except Exception as exc:
-        res.missing_anchors.append(f"comparación shim falló: {exc}")
 
     res.ok = not res.missing_symbols and not res.missing_anchors
     return res
@@ -250,7 +218,6 @@ def main() -> int:
     try:
         results = [
             _check_post_classifier(),
-            _check_business_rules_shim(),
             _check_response(),
         ]
     except Exception as exc:  # pragma: no cover

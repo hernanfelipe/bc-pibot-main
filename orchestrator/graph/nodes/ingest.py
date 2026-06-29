@@ -19,10 +19,10 @@ from ..state import (
 from ..session import extract_latest_entity_from_history, load_previous_agent_state
 
 # Reglas post-clasificador centralizadas (predicates + regex).
-# Se importan desde rules.post_classifier para mantener un único punto de
+# Se importan desde orchestrator.rules para mantener un único punto de
 # mantenimiento. Los nombres se reexportan a nivel módulo para preservar
 # el contrato público de ingest.py.
-from rules.post_classifier import (
+from orchestrator.rules import (
     _CALENDAR_INTENT_RE,
     _GREETING_RE,
     _OUT_OF_SCOPE_ALLOWLIST_RE,
@@ -33,47 +33,12 @@ from rules.post_classifier import (
     _is_value_desestacionalizado,
 )
 
+# Lógica de ruteo (fuente única de verdad). El nodo delega en estos helpers
+# en lugar de duplicar las decisiones inline.
+from orchestrator.normalizer.followup_rules import resolve_followup_route
+from orchestrator.normalizer.standalone_rules import resolve_standalone_route
+
 logger = logging.getLogger(__name__)
-
-
-_PIB_ACTIVITY_HINTS = {
-    "agropecuario",
-    "pesca",
-    "industria",
-    "electricidad",
-    "construccion",
-    "construcción",
-    "restaurantes",
-    "transporte",
-    "comunicaciones",
-    "servicio_financieros",
-    "servicios_financieros",
-    "servicios_empresariales",
-    "servicio_viviendas",
-    "servicios_vivienda",
-    "servicio_personales",
-    "servicios_personales",
-    "admin_publica",
-    "administracion_publica",
-    "administración_pública",
-    "impuestos",
-}
-
-_IMACEC_ACTIVITY_HINTS = {
-    "bienes",
-    "mineria",
-    "minería",
-    "industria",
-    "resto_bienes",
-    "servicios",
-    "no_mineria",
-    "no_minería",
-}
-
-_PREVIOUS_ACTIVITY_HINTS = {
-    "comercio",
-    "impuesto",
-}
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -118,20 +83,6 @@ def _predict_payload_root(predict_raw: Any) -> Dict[str, Any]:
     return payload
 
 
-def _has_explicit_indicator(payload_root: Dict[str, Any]) -> bool:
-    if not isinstance(payload_root, dict):
-        return False
-    entities = _as_dict(payload_root.get("entities"))
-    if not _is_empty_value(entities.get("indicator")):
-        return True
-    slot_tags = payload_root.get("slot_tags")
-    if isinstance(slot_tags, list):
-        for tag in slot_tags:
-            if str(tag or "").strip().lower() == "b-indicator":
-                return True
-    return False
-
-
 def _extract_previous_turn_payload(
     intent_store: Any,
     session_id: str,
@@ -156,12 +107,6 @@ def _extract_previous_turn_payload(
         if prev_intent_raw or prev_predict_raw:
             return prev_intent_raw, prev_predict_raw
     return {}, {}
-
-
-def _backfill_time_fields(current_norm: Dict[str, Any], prev_norm: Dict[str, Any]) -> None:
-    for key in ("period", "frequency", "seasonality"):
-        if _is_empty_value(current_norm.get(key)) and not _is_empty_value(prev_norm.get(key)):
-            current_norm[key] = prev_norm.get(key)
 
 
 def _build_intent_info_from_state(
@@ -338,92 +283,30 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
             prev_intent_raw, prev_predict_raw = _extract_previous_turn_payload(intent_store, session_id, current_turn_id)
             prev_root = _predict_payload_root(prev_predict_raw)
             prev_norm = _as_dict(prev_root.get("entities_normalized"))
-            indicator_missing = _is_empty_value(current_norm.get("indicator"))
-            explicit_indicator = _has_explicit_indicator(payload_root)
 
-            is_first_turn = bool(current_turn_id in (None, 0, 1))
-            if is_first_turn or (not prev_intent_raw and not prev_predict_raw):
-                if normalized_intent == "value" and explicit_indicator and not indicator_missing:
-                    decision = "data"
-                    context_label = "standalone"
-                elif normalized_intent == "method" and explicit_indicator and not indicator_missing:
-                    decision = "rag"
-                    context_label = "standalone"
-                else:
-                    decision = "fallback"
-            else:
-                if macro_label in (0, "0") or normalized_intent in {"", "none", "other"}:
-                    prev_macro = _label(_as_dict(prev_intent_raw.get("macro")).get("label") if isinstance(prev_intent_raw.get("macro"), dict) else prev_intent_raw.get("macro"))
-                    prev_intent = _label(_as_dict(prev_intent_raw.get("intent")).get("label") if isinstance(prev_intent_raw.get("intent"), dict) else prev_intent_raw.get("intent"))
-                    if macro_label in (0, "0") and prev_macro is not None:
-                        macro_label = prev_macro
-                    if normalized_intent in {"", "none", "other"} and not _is_empty_value(prev_intent):
-                        normalized_intent = _normalize_intent_label(prev_intent)
-
-                prev_indicator = _first_non_empty(prev_norm.get("indicator"))
-
-                if normalized_intent == "value":
-                    region_label = str(_label(current_intents.get("region")) or "").strip().lower()
-                    activity_label = str(_label(current_intents.get("activity")) or "").strip().lower()
-                    investment_label = str(_label(current_intents.get("investment")) or "").strip().lower()
-                    activity_value = str(_first_non_empty(current_norm.get("activity")) or "").strip().lower()
-
-                    applied_rule = False
-
-                    if region_label == "specific" and not _is_empty_value(current_norm.get("region")) and indicator_missing:
-                        if not _is_empty_value(prev_indicator):
-                            current_norm["indicator"] = prev_indicator
-                            applied_rule = True
-                    elif activity_label == "specific" and indicator_missing and activity_value in _PIB_ACTIVITY_HINTS:
-                        current_norm["indicator"] = "pib"
-                        applied_rule = True
-                    elif activity_label == "specific" and indicator_missing and activity_value in _IMACEC_ACTIVITY_HINTS:
-                        current_norm["indicator"] = "imacec"
-                        applied_rule = True
-                    elif activity_label == "specific" and indicator_missing and activity_value in _PREVIOUS_ACTIVITY_HINTS:
-                        if not _is_empty_value(prev_indicator):
-                            current_norm["indicator"] = prev_indicator
-                            applied_rule = True
-                    elif investment_label == "specific" and not _is_empty_value(current_norm.get("investment")) and indicator_missing:
-                        if not _is_empty_value(prev_indicator):
-                            current_norm["indicator"] = prev_indicator
-                            applied_rule = True
-
-                    if applied_rule:
-                        _backfill_time_fields(current_norm, prev_norm)
-                        decision = "data"
-                    else:
-                        decision = "fallback"
-
-                elif normalized_intent == "method":
-                    if not explicit_indicator:
-                        if _is_empty_value(prev_indicator):
-                            decision = "fallback"
-                        else:
-                            current_norm["indicator"] = prev_indicator
-                            decision = "rag"
-                    elif indicator_missing:
-                        if _is_empty_value(prev_indicator):
-                            decision = "fallback"
-                        else:
-                            current_norm["indicator"] = prev_indicator
-                            decision = "rag"
-                    else:
-                        decision = "rag"
-                else:
-                    decision = "fallback"
+            followup_result = resolve_followup_route(
+                normalized_intent=normalized_intent,
+                context_label=context_label,
+                macro_label=macro_label,
+                current_turn_id=current_turn_id,
+                payload_root=payload_root,
+                current_intents=current_intents,
+                current_norm=current_norm,
+                prev_intent_raw=prev_intent_raw,
+                prev_predict_raw=prev_predict_raw,
+            )
+            decision = followup_result["decision"]
+            normalized_intent = followup_result["normalized_intent"]
+            context_label = followup_result["context_label"]
+            macro_label = followup_result["macro_label"]
+            current_norm = followup_result["current_norm"]
 
         else:
-            if normalized_intent == "method":
-                decision = "rag"
-            elif macro_label in (0, "0", False):
-                decision = "fallback"
-            elif normalized_intent == "other" and context_label == "standalone":
-                decision = "fallback"
-            elif normalized_intent == "value":
-                decision = "data"
-            else:
-                decision = "fallback"
+            decision = resolve_standalone_route(
+                normalized_intent=normalized_intent,
+                context_label=context_label,
+                macro_label=macro_label,
+            )
 
         # Greeting gate: si la pregunta es solo un saludo, redirigimos al
         # nodo greeting (responde con saludo + invitación a consultar PIB/IMACEC).

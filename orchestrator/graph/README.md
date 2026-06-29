@@ -10,7 +10,8 @@ centralizado y emiten chunks en vivo mediante LangGraph Topics + `StreamWriter`.
   depurar desde `tools/debug_graph_stream.py`.
 - `_ensure_backends()`: inicializa una sola vez `MemoryAdapter`, `LLMAdapter` y el retriever RAG.
 - `_emit_stream_chunk()`: escribe el fragmento both en el writer recibido y en
-  `get_runtime().stream_writer`, habilitando los eventos `custom` consumidos por Streamlit.
+  `get_runtime().stream_writer`, habilitando los eventos `custom` consumidos por el backend FastAPI
+  (streaming SSE).
 - `build_agent_graph()`: registra los nodos `ingest`, `classify`, `intent`, `router`,
   `data`, `rag`, `fallback` y `memory`, definiendo transiciones y terminales (`END`).
 
@@ -18,15 +19,15 @@ centralizado y emiten chunks en vivo mediante LangGraph Topics + `StreamWriter`.
 | Nodo | Entrada clave | Salida/efecto |
 | --- | --- | --- |
 | `ingest` | `question`, `history` | Normaliza texto, crea `session_id`, obtiene la ventana reciente desde memoria y arma `context`. |
-| `classify` | Estado previo | Llama a `classifier_agent.classify_question_with_history` (JointBERT + normalización) y produce `ClassificationResult` + `history_text`. |
+| `classify` | Estado previo | Llama a `classifier_agent.classify_question_with_history` (API remota `PREDICT_URL` + normalización) y produce `ClassificationResult` + `history_text`. |
 | `intent` | `classification`, historial de entidades | Invoca el IntentRouter (macro/intent/context), rellena entidades faltantes y propone `route_decision`. |
 | `router` | `route_decision` | Fan-out hacia `data`/`rag`/`fallback` y valida follow-ups de gráficos. |
 | `data` / `rag` / `fallback` | Dependiendo de la ruta | Emiten los chunks de cada flujo; `data` y `rag` también adjuntan markers y follow-ups. |
 | `memory` | `output` | Persiste la respuesta y el checkpoint del agente a través de `MemoryAdapter`. |
 
 ## Streaming
-- Los nodos productores llaman `_emit_stream_chunk(chunk, writer)` antes de `yield`; Streamlit recibe
-  `{"stream_chunks": "texto"}` en el canal `custom` y lo pinta tal cual llega (sin deduplicación automática).
+- Los nodos productores llaman `_emit_stream_chunk(chunk, writer)` antes de `yield`; el backend recibe
+  `{"stream_chunks": "texto"}` en el canal `custom` y lo reenvía como SSE tal cual llega (sin deduplicación automática).
 - `graph.stream(..., stream_mode=["updates","custom"])` envía tanto cambios de estado como eventos
   personalizados. Úsalo también en herramientas CLI (`tools/debug_graph_stream.py`).
 - Para nuevos canales, agrega un `Topic` adicional en `AgentState` o incluye claves específicas en el

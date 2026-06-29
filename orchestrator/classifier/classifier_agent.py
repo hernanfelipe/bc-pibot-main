@@ -14,7 +14,6 @@ from orchestrator.normalizer.normalizer import (
 )
 from orchestrator.utils.http_client import post_json
 from config import PREDICT_URL
-from registry import get_intent_router, get_series_interpreter
 
 logger = logging.getLogger(__name__)
 
@@ -49,78 +48,6 @@ class ClassificationResult:
     context: Optional[str] = None
     intent_raw: Optional[dict] = None
     predict_raw: Optional[dict] = None
-
-
-# ============================================================
-# SHARED MODEL ACCESSORS
-# ============================================================
-
-def get_router_model(path: Optional[str] = None):
-    """Singleton IntentRouter (cached en registry.py)."""
-    return get_intent_router(path)
-
-
-def get_series_interpreter_model(path: Optional[str] = None):
-    """Singleton SeriesInterpreter (cached en registry.py)."""
-    return get_series_interpreter(path)
-
-
-def load_intent_router(path: Optional[str] = None):
-    """Alias simple para obtener el IntentRouter compartido."""
-    return get_router_model(path)
-
-
-def load_series_interpreter(path: Optional[str] = None):
-    """Alias simple para obtener el SeriesInterpreter compartido."""
-    return get_series_interpreter_model(path)
-
-
-def predict_with_router(query: str) -> Any:
-    """
-    Predice la intención usando el IntentRouter compartido.
-
-    Args:
-        query: Texto a clasificar.
-
-    Returns:
-        Resultado retornado por el IntentRouter.
-    """
-    router = load_intent_router()
-    if router is None:
-        logger.debug("IntentRouter unavailable; returning None")
-        return None
-    return router.predict(query)
-
-
-def predict_with_interpreter(query: str) -> Any:
-    """
-    Predice interpretaciones de series usando el SeriesInterpreter compartido.
-
-    Args:
-        query: Texto a interpretar.
-
-    Returns:
-        Resultado retornado por el SeriesInterpreter.
-    """
-    interpreter = load_series_interpreter()
-    if interpreter is None:
-        logger.debug("SeriesInterpreter unavailable; returning None")
-        return None
-    return interpreter.predict(query)
-
-
-def predict_with_router_and_interpreter(query: str) -> Dict[str, Any]:
-    """Ejecuta predicción usando IntentRouter y SeriesInterpreter con caché global.
-
-    Args:
-        query: Texto a clasificar/interpetar.
-
-    Returns:
-        Dict con llaves `router` y `interpreter` conteniendo las respuestas de cada modelo.
-    """
-    router_out = predict_with_router(query)
-    interpreter_out = predict_with_interpreter(query)
-    return {"router": router_out, "interpreter": interpreter_out}
 
 
 # ============================================================
@@ -228,10 +155,7 @@ def _coerce_entities_payload(entities_payload: Any) -> Dict[str, List[str]]:
 
 
 def _classify_with_jointbert(question: str) -> ClassificationResult:
-    """
-    Clasificación usando APIs remotas (o modelo local si está habilitado).
-    Clasificación usando APIs remotas (o modelo local si está habilitado).
-    """
+    """Clasificación usando la API remota ``PREDICT_URL``."""
     if _use_local_jointbert():
         logger.warning("USE_JOINTBERT_CLASSIFIER enabled but local classifier is unavailable; using API flow")
 
@@ -429,15 +353,6 @@ def classify_question_with_history(
                 "[CLASSIFIER_FILE] intent=%s confidence=%.3f indicator=%s\n"
                 % (classification.intent, classification.confidence or 0.0, indicator)
             )
-            f.write("[CLASSIFIER_FILE] PREDICT_RAW=%s\n" % (predict_raw,))
-            f.write("[CLASSIFIER_FILE] MAPPED_PARAMS=\n")
-            f.write("Key                                  | Status     | Value\n")
-            f.write("-------------------------------------+------------+--------------------------\n")
-            for key in sorted(mapped.keys()):
-                status = statuses.get(key, "MISSING")
-                raw_value = mapped.get(key)
-                value = "(empty)" if raw_value in (None, "", [], {}) else str(raw_value)
-                f.write(f"{key:<37} | {status:<10} | {value}\n")
             f.write("[CLASSIFIER_FILE] PREDICT_RAW=%s\n" % (predict_raw,))
             f.write("[CLASSIFIER_FILE] MAPPED_PARAMS=\n")
             f.write("Key                                  | Status     | Value\n")

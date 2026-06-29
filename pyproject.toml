@@ -38,6 +38,6 @@ dependencies = [
     "uvicorn[standard]>=0.47.0",
 ]
 
-[tool.uv]
-index-url = "http://srvdevops40.labbcch.local:8081/repository/pypi.org/simple/"
-allow-insecure-host = ["srvdevops40.labbcch.local"]
+# [tool.uv]
+# index-url = "http://srvdevops40.labbcch.local:8081/repository/pypi.org/simple/"
+# allow-insecure-host = ["srvdevops40.labbcch.local"]

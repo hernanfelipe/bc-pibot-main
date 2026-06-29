@@ -1,15 +1,16 @@
 # Orchestrator PIBot
 
-Motor LangGraph que encapsula todo el flujo del asistente económico: clasificación híbrida, intents
-deterministas, llamadas a la API de series del BCCh, respuestas con RAG metodológico y memoria
-conversacional. `main.py` activa el grafo estableciendo `USE_AGENT_GRAPH=1` y la UI de Streamlit
-renderiza lo que llega por los canales `updates` (estado) y `custom` (chunks de texto).
+Motor LangGraph que encapsula todo el flujo del asistente económico: clasificación híbrida (API
+remota `PREDICT_URL` + reglas deterministas), llamadas a la API de series del BCCh, respuestas con
+RAG metodológico y memoria conversacional. El backend FastAPI (`backend/main.py`) ejecuta el grafo y
+reenvía al cliente —vía streaming SSE— los chunks de texto que emiten los nodos por el canal
+`custom`, además del estado por el canal `updates`.
 
 ## Arquitectura general
 ```mermaid
 flowchart LR
-   subgraph Frontend
-      UI[Streamlit app.py]
+   subgraph Cliente
+      UI[Frontend React · SSE]
    end
    subgraph "LangGraph: Orquestador de grafo"
       IN[ingest]
@@ -41,12 +42,13 @@ flowchart LR
 ### Flujo detallado
 1. **ingest** normaliza la pregunta, garantiza `session_id`, recupera una ventana corta de conversación
    desde `MemoryAdapter` y arma el `context` base.
-2. **classify** usa `orchestrator/prompts/query_classifier.py` y `classifier_agent.py` para obtener un
+2. **classify** usa `classifier_agent.py` (que llama al endpoint `PREDICT_URL`) para obtener un
    `ClassificationResult` + `history_text` y genera `intent_info` estructurado.
 3. **intent** evalúa macro/intent/context, rellena entidades con el historial y propone un
    `route_decision` (`data`, `rag` o `fallback`).
 4. **router** valida la decisión y fan-out hacia el nodo final.
-5. **data** dispara `data/data_flow.py`, que produce la fase
+5. **data** construye `ResolvedEntities`, aplica las reglas de negocio
+   (`apply_business_rules`, ver [`rules/`](./rules/README.md)) y produce la fase
    metodológica, tablas, markers de CSV/gráfico y follow-ups.
 6. **rag** alimenta `LLMAdapter` con el retriever creado por `rag/rag_factory.py` (PGVector/FAISS/Chroma).
 7. **fallback** usa el mismo adapter pero sin retriever, ideal para consultas out-of-domain.
@@ -57,11 +59,11 @@ flowchart LR
 | Ruta | Rol principal |
 | --- | --- |
 | `graph/` | Define `AgentState`, nodos LangGraph y utilidades de streaming. |
-| `classifier/` | Clasificadores híbridos (`classifier_agent.py`, normalizadores, heurísticas). |
+| `classifier/` | Clasificación vía API remota `PREDICT_URL` (`classifier_agent.py`) + store de intents por sesión. |
 | `catalog/` | Declaración de intents y helpers para expandir patrones JSON. |
+| `rules/` | Reglas de negocio del post-clasificador (Rule01–Rule18 + ruteo). Ver [README](./rules/README.md). |
 | `data/` | Flujo de series BCCh: prompts, fetch, tablas, markers, follow-ups. |
-| `prompts/` | Registro de prompts y el `query_classifier.py` (function calling). |
-| `llm/` | `LLMAdapter` y construcción del mensaje de sistema con guardrails. |
+| `llm/` | `LLMAdapter`, `system_prompt.py` y construcción del mensaje de sistema con guardrails. |
 | `rag/` | Fábrica de retrievers para PGVector/FAISS/Chroma. |
 | `memory/` | Adaptadores de memoria conversacional + LangGraph checkpoints (Postgres + fallback). |
 | `utils/` | utilidades compartidas (`pg_logging`, `followups`). |
@@ -71,15 +73,15 @@ flowchart LR
    muestra los chunks tal cual llegan y detecta markers (`##CSV_DOWNLOAD_START`, `##CHART_START`).
 - `Topic(str, accumulate=True)` en `AgentState.stream_chunks` conserva el historial para pruebas con
   `tools/debug_graph_stream.py` o `tools/debug_llm_stream.py`.
-- Los nodos pueden adjuntar metadata usando `updates` (estado) para que Streamlit muestre barras de
+- Los nodos pueden adjuntar metadata usando `updates` (estado) para que el cliente muestre barras de
   progreso o banners reutilizables.
 
 ## Variables y toggles clave
 - **Grafo**: `USE_AGENT_GRAPH`, `AGENT_DATA_MAX_ATTEMPTS`, `LANGGRAPH_CHECKPOINT_NS`.
 - **LLM/RAG**: `OPENAI_MODEL`, `OPENAI_API_KEY`, `RAG_ENABLED`, `RAG_BACKEND`, `RAG_PGVECTOR_URL`,
   `RAG_TOP_K`, `OPENAI_EMBEDDINGS_MODEL`.
-- **Datos BCCh**: `BCCH_USER`, `BCCH_PASS`, `USE_REDIS_CACHE`, `REDIS_URL`, `REDIS_SERIES_TTL`,
-  `series/config_default.json`.
+- **Clasificación**: `PREDICT_URL`, `PREDICT_TIMEOUT_SECONDS`.
+- **Datos BCCh**: `BCCH_USER`, `BCCH_PASS`, `USE_REDIS_CACHE`, `REDIS_URL`, `REDIS_SERIES_TTL`.
 - **Memoria**: `PG_DSN`, `REQUIRE_PG_MEMORY`, `LANGGRAPH_CHECKPOINT_NS`, `MEMORY_MAX_TURNS_PROMPT`,
   `MEMORY_MAX_TURNS_STORE`.
 - **Logging**: `RUN_MAIN_LOG`, `LOG_LEVEL`, `LOG_EXPOSE_API_LINKS`, `THROTTLED_PG_LOG_PERIOD`.
@@ -212,15 +214,15 @@ Redis se usa como cache de series BCCh. En orquestación, las claves siguen el f
 para almacenar la respuesta completa de la API (meta + observaciones + variaciones).
 
 ### Script de setup
-Todas las tablas se crean desde docker/postgres/init.sql (docker compose o psql -f).
+Todas las tablas se crean desde `docker/postgres/init.sql` del repo `bc-pibot-db` (docker compose o psql -f).
 
 ## Desarrollo y pruebas
 - `tools/debug_graph_stream.py` y `tools/debug_graph_invoke.py`: validan streaming LangGraph (updates vs
   custom) y muestran markers en consola.
 - `tools/test_orch2_chunk.py`: smoke test completo del grafo, útil en CI o tras cambios grandes.
-- `pytest tests/test_orchestrator2.py tests/test_agent_graph_streaming.py`: validan clasificación,
-  ruteo y emisión de markers.
-- `plan_agents/*.prompt.md`: hojas de ruta activas (mejoras en prompts, deduplicación de chunks,
+- `pytest tests/test_agent_graph_streaming.py tests/test_classifier_agent.py tests/test_followup_routing.py`:
+  validan clasificación, ruteo y emisión de markers.
+- `agents/*.prompt.md`: hojas de ruta activas (mejoras en prompts, deduplicación de chunks,
   prompt audit, etc.).
 
 ## Documentación relacionada
@@ -230,5 +232,5 @@ Todas las tablas se crean desde docker/postgres/init.sql (docker compose o psql 
 - [README del clasificador](classifier/README.md)
 - [README de RAG](rag/README.md)
 - [README de memoria](memory/README.md)
-- [README de Docker](../docker/README.md)
+- [Guía de despliegue Docker](../docs/DEPLOY_DOCKER.md)
 - [README de pruebas](../tests/README.md)

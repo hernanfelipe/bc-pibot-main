@@ -665,5 +665,4 @@ de regresión de respuestas.
 ## Documentación relacionada
 
 - [README del orquestador](../README.md)
-- [README de catálogo](../catalog/README.md)
 - [README raíz del proyecto](../../README.md)

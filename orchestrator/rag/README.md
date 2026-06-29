@@ -27,16 +27,16 @@ de backends y configuración vía variables de entorno.
 - `RAG_CONTEXT_MAX_CHARS` limita el contexto que se inyecta en el prompt del LLM.
 
 ### Relación con los loaders
-Los documentos se cargan mediante `docker/postgres/load_txt_rag.py` (manifest-driven, staging tables).
+Los documentos se cargan mediante `docker/postgres/load_txt_rag.py` (manifest-driven, staging tables; vive en el repo `bc-pibot-db`).
 Cuando hagas cambios en esquemas o colecciones, actualiza también las variables anteriores para que el
 retriever apunte a los índices correctos.
 
 ## Validación
-- `pytest tests/test_rag_factory.py` y `tests/test_orchestrator2.py::test_rag_branch`.
+- `pytest tests/test_rag_factory.py tests/test_rag_sources_footer.py`.
 - `tools/test_orch2_chunk.py --mode rag` te permite ver los markers RAG en streaming.
 
 ## Documentación relacionada
 - [README del orquestador](../README.md)
 - [README raíz del proyecto](../../README.md)
-- [README de Docker](../../docker/README.md)
+- [Guía de despliegue Docker](../../docs/DEPLOY_DOCKER.md)
 - [README de pruebas](../../tests/README.md)
