@@ -815,28 +815,14 @@ class Rule13_Historicos:
     IMACEC_FLOOR_YEAR = 1996
     HIST_FLAG_YEAR = 1996
 
-    # ---- Regex (BUG-A: detección de intención "primer dato histórico") --------
-    EARLIEST_RE = re.compile(
-        r"\bm[aá]s\s+antiguo\b"
-        r"|\bm[aá]s\s+viejo\b"
-        r"|\bprimer\s+(?:dato|valor|registro|publicacion|imacec|pib)\b"
-        r"|\bprimero\s+(?:disponible|publicado|registrado)\b"
-        r"|\bhistor\w+\s+disponible\s+m[aá]s\s+antiguo\b"
-        r"|\bdesde\s+cu[aá]ndo\b",
-        re.IGNORECASE,
-    )
-    # Guard: "primer trimestre" / "primera región" NO activan earliest
-    EARLIEST_GUARD_RE = re.compile(r"\btrimestre\b|\bregio\w*\b", re.IGNORECASE)
-
     # ---- LOGICA GENERAL ----------------------------------------------
     @classmethod
     def apply_floor(cls, ent: ResolvedEntities) -> None:
-        # BUG-A: detectar intent de dato más antiguo disponible
-        q = ent.question or ""
-        if cls.EARLIEST_RE.search(q) and not cls.EARLIEST_GUARD_RE.search(q):
+        if str(ent.req_form_cls or "").strip().lower() == "earliest":
             ent.date_direction = "earliest"
             _trace(ent, cls.CAT, "earliest_intent",
-                   "date_direction=earliest (primer dato histórico)")
+                   "date_direction=earliest (req_form_cls=earliest)")
+            cls._apply_earliest_defaults(ent)
             return
 
         indicator = str(ent.indicator_ent or "").strip().lower()
@@ -849,6 +835,69 @@ class Rule13_Historicos:
         cls._apply_pib_or_other(ent, indicator, period, ref_year)
 
     # ---- Methods ------------------------------------------------------
+    # Tabla de mapeo declarativa: freq_ent → (hist, price_default) para PIB earliest.
+    # Fuente de verdad: tabla de negocio ANALISIS_MODELO_SOLUCION.txt
+    _EARLIEST_PIB_DEFAULTS: Dict[str, Dict[str, Any]] = {
+        "a": {"hist": 1, "price": "co"},   # anual  · CCNN_HIST18_CORR · 1960 · corrientes
+        "q": {"hist": 0, "price": "enc"},  # trimestral · CCNN2018_P0_V2 · 1996 · encadenado
+        "m": {"hist": 0, "price": "enc"},  # mensual    · encadenado
+    }
+
+    # Frecuencia por defecto de PIB earliest cuando el usuario NO especifica una,
+    # según estacionalidad. No existe serie PIB anual desestacionalizada histórica:
+    # el PIB desestacionalizado solo se publica trimestral (referencia 2018).
+    _EARLIEST_PIB_DEFAULT_FREQ: Dict[bool, str] = {
+        False: "a",   # NSA → serie histórica anual (CCNN_HIST18_CORR, 1960)
+        True:  "q",   # SA  → trimestral referencia 2018 (CCNN2018_P0_V2)
+    }
+
+    @classmethod
+    def _apply_earliest_defaults(cls, ent: ResolvedEntities) -> None:
+        """Setea frecuencia, hist y price para consultas 'primer dato disponible'.
+
+        Respeta la frecuencia que el usuario especificó explícitamente
+        (trimestral → q, mensual → m). Si el usuario no especificó frecuencia,
+        aplica el default del indicador según estacionalidad:
+          - PIB NSA → anual (serie histórica 1960)
+          - PIB SA  → trimestral (no existe histórico anual desestacionalizado)
+          - IMACEC  → mensual
+
+        Tabla de mapeo (indicator + seasonality + freq_ent → cuadro):
+          pib NSA + freq=None/"a" → hist=1, price=co  → CCNN_HIST18_CORR (anual 1960)
+          pib     + freq="q"      → hist=0, price=enc → CCNN2018_P0_V2   (trimestral 1996)
+          pib SA  + freq=None     → hist=0, price=enc → CCNN2018_P0_V2   (trimestral, desest.)
+          imacec                  → sin hist           → cuadro IMACEC según seasonality_ent
+        """
+        indicator = str(ent.indicator_ent or "").strip().lower()
+
+        if indicator == "pib":
+            is_sa = str(ent.seasonality_ent or "").strip().lower() == "sa"
+            freq = str(ent.frequency_ent or "").strip().lower()
+
+            # Si el usuario no pidió frecuencia válida, usar el default por estacionalidad.
+            if freq not in cls._EARLIEST_PIB_DEFAULTS:
+                freq = cls._EARLIEST_PIB_DEFAULT_FREQ[is_sa]
+
+            # No existe PIB anual desestacionalizado histórico: si quedó "a" + SA,
+            # subir a trimestral (única frecuencia con serie desestacionalizada).
+            if is_sa and freq == "a":
+                freq = "q"
+
+            row = cls._EARLIEST_PIB_DEFAULTS[freq]
+            ent.frequency_ent = freq
+            ent.hist = row["hist"]
+            if not ent.price_ent:
+                ent.price = row["price"]
+            _trace(ent, cls.CAT, "earliest_pib_defaults",
+                   f"freq={ent.frequency_ent} sa={is_sa} hist={ent.hist} price={ent.price}")
+
+        elif indicator == "imacec":
+            if not ent.frequency_ent:
+                ent.frequency_ent = "m"
+            # IMACEC no tiene familia hist separada → hist no aplica
+            _trace(ent, cls.CAT, "earliest_imacec_defaults",
+                   f"freq={ent.frequency_ent}")
+
     @classmethod
     def _apply_imacec(
         cls, ent: ResolvedEntities, period: List[Any], ref_year: Optional[int]

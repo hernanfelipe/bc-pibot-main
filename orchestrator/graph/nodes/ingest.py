@@ -321,6 +321,27 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
         current_intents = _as_dict(payload_root.get("intents"))
         current_norm = _as_dict(payload_root.get("entities_normalized"))
 
+        # Override determinístico "primer dato" (req_form=earliest): las preguntas
+        # por el PRIMER valor de PIB/IMACEC deben enrutar a DATA, no a RAG. El head
+        # req_form del clasificador es muy confiable (>0.99), pero el head intent
+        # oscila entre method/value para frases como "primer IMACEC" / "primer PIB",
+        # lo que las derivaba a methodology (RAG). Enrutamos a data por la entidad
+        # req_form, no por regex sobre el texto.
+        _rf = current_intents.get("req_form") if isinstance(current_intents, dict) else None
+        _req_form_label = str((_rf or {}).get("label") if isinstance(_rf, dict) else _rf or "").strip().lower()
+        _indicator_norm = str(_first_non_empty(current_norm.get("indicator")) or "").strip().lower()
+        if (
+            normalized_intent in ("method", "other")
+            and _req_form_label == "earliest"
+            and _indicator_norm in ("pib", "imacec")
+            and not _is_calendar_intent(question)
+        ):
+            logger.info(
+                "[INTENT_NODE] Earliest override: intent '%s'->'value' (req_form=earliest, indicator=%s) for question=%r",
+                normalized_intent, _indicator_norm, question[:120],
+            )
+            normalized_intent = "value"
+
         # Snapshot de entidades NER ANTES de cualquier mutación followup.
         # El gate out-of-scope debe juzgar la pregunta original (lo que el
         # clasificador extrajo del texto), no las entidades enriquecidas
