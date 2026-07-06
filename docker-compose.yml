@@ -7,9 +7,6 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-      args:
-        - BDE_USER=${BDE_USER}
-        - BDE_PASS=${BDE_PASS}
     image: pibot-backend:latest
     container_name: pibot-backend
     ports:
@@ -37,7 +34,7 @@ services:
   # ── Frontend: React (nginx) ──
   frontend:
     build:
-      context: ../bc-pibot-front
+      context: ../bc-pibot-front-main
       dockerfile: Dockerfile
       args:
         - BACKEND_HOST=backend

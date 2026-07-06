@@ -3,15 +3,16 @@
 Flujo principal (``data_node``):
     1. Extrae entidades y clasificación del estado del grafo.
     2. Aplica las reglas de negocio (``_business_rules``).
-    3. Busca el payload en data_store con ``search_output_payloads``.
+    3. Busca el payload en Postgres (tabla ``timeseries_data``) con
+       ``search_output_payloads_pg``.
     4. Envía question + observations (payload completo) al response.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import asdict
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from langgraph.types import StreamWriter
@@ -20,7 +21,7 @@ from orchestrator.data.response import handle_no_series, stream_data_response
 from ..state import AgentState, _clone_entities, _emit_stream_chunk
 from orchestrator.data._helpers import coerce_period, first_non_empty
 from orchestrator.data._business_rules import ResolvedEntities, apply_business_rules
-from orchestrator.data.catalog_data_search import search_output_payloads
+from orchestrator.data.catalog_data_search import search_output_payloads_pg as search_output_payloads
 from orchestrator.normalizer.routing_utils import INTENT_CONFIDENCE_THRESHOLD
 from orchestrator.utils.component_normalizer import normalize_component
 
@@ -30,9 +31,9 @@ logger = logging.getLogger(__name__)
 from orchestrator.data._helpers import build_target_series_url as _build_target_series_url  # noqa: F401
 
 # ---------------------------------------------------------------------------
-# Rutas
+# Conexión a Postgres (timeseries_data)
 # ---------------------------------------------------------------------------
-_DATA_STORE_DIR = Path(__file__).resolve().parent.parent.parent / "memory" / "data_store"
+_PG_DSN = os.getenv("PG_DSN", "postgresql://postgres:postgres@localhost:5432/pibot")
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +183,7 @@ def _extract_entities_from_state(
 
 
 # ---------------------------------------------------------------------------
-# Helpers para búsqueda en data_store
+# Helpers para búsqueda en timeseries_data
 # ---------------------------------------------------------------------------
 
 def _build_search_kwargs(ent: ResolvedEntities) -> Dict[str, Any]:
@@ -325,16 +326,14 @@ def make_data_node(memory_adapter: Any):
         logger.info("[DATA_NODE] indicator=%s freq=%s activity=%s req_form=%s",
                     ent.indicator_ent, ent.frequency_ent, ent.activity_ent, ent.req_form_cls)
 
-        # 3. Buscar payload en data_store con search_output_payloads
+        # 3. Buscar payload en timeseries_data (Postgres) con search_output_payloads
         search_kwargs = _build_search_kwargs(ent)
         logger.info("[DATA_NODE] search_output_payloads kwargs=%s", search_kwargs)
 
         try:
-            matches = search_output_payloads(
-                str(_DATA_STORE_DIR), **search_kwargs
-            )
-        except FileNotFoundError:
-            logger.warning("[DATA_NODE] data_store directory not found: %s", _DATA_STORE_DIR)
+            matches = search_output_payloads(_PG_DSN, **search_kwargs)
+        except Exception:
+            logger.exception("[DATA_NODE] Error buscando en timeseries_data (Postgres)")
             matches = []
 
         logger.info("[DATA_NODE] search_output_payloads found %d matches", len(matches))
@@ -349,7 +348,7 @@ def make_data_node(memory_adapter: Any):
                 first_non_empty_fn=first_non_empty,
             )
 
-        # El payload completo del data_store ES las observations
+        # El payload completo del cuadro (timeseries_data) ES las observations
         observations = matches[0]["payload"]
         observations = _filter_series_by_entities(observations, ent)
         source_url = observations.get("source_url", "")
@@ -361,7 +360,7 @@ def make_data_node(memory_adapter: Any):
 
         ent_dict = asdict(ent)
 
-        # 4. Construir payload: question + observations (payload data_store)
+        # 4. Construir payload: question + observations (payload del cuadro)
         payload = {
             "question": question,
             "observations": observations,

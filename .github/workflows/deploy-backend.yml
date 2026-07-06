@@ -45,9 +45,6 @@ jobs:
           context: .
           file: backend/Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
-          build-args: |
-            BDE_USER=joseeefcof@gmail.com
-            BDE_PASS=${{ secrets.BDE_PASS }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest

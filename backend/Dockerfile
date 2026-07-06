@@ -19,26 +19,7 @@ COPY backend/requirements.txt ./requirements.txt
 RUN pwd && ls -la
 RUN uv pip install --system --no-cache -r requirements.txt
 
-# ---------- stage 2: ingest data_store ----------
-FROM python:3.12-slim AS ingest
-
-WORKDIR /app
-
-COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=builder /usr/local/bin /usr/local/bin
-
-COPY orchestrator/ ./orchestrator/
-COPY config.py registry.py ./
-
-ARG BDE_USER
-ARG BDE_PASS
-ENV BDE_USER=${BDE_USER} BDE_PASS=${BDE_PASS}
-
-RUN python -m orchestrator.catalog.ingest_series \
-    --catalog orchestrator/catalog/catalog.json \
-    --output orchestrator/memory/data_store
-
-# ---------- stage 3: runtime ----------
+# ---------- stage 2: runtime ----------
 FROM python:3.12-slim AS runtime
 
 RUN apt-get update && \
@@ -61,9 +42,6 @@ COPY backend/ ./backend/
 COPY orchestrator/ ./orchestrator/
 COPY rules/ ./rules/
 COPY usrfb/ ./usrfb/
-
-# ── Baked data_store from ingest stage ──
-COPY --from=ingest /app/orchestrator/memory/data_store/ ./orchestrator/memory/data_store/
 
 RUN mkdir -p /app/logs
 
