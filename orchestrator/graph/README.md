@@ -15,13 +15,11 @@ flowchart TD
 
     RT -->|"data"| DT["<b>data</b><br/>reglas de negocio + data_store<br/>function calling → cifras"]
     RT -->|"metodologia / calendario"| RG["<b>rag</b><br/>retrieval PGVector<br/>calendar_intent: inyecta calendario"]
-    RT -->|"macro<τ u 'other' implícito"| FB["<b>fallback</b> endurecido<br/>sin memoria · prompt dual<br/>salida sanitizada"]
-    RT -->|"scope<τ (econ OOS)"| SC["<b>scope_block</b><br/>guardrail fijo<br/>+ sugerencia sanitizada"]
+    RT -->|"macro&lt;τ · scope&lt;τ · ambiguo"| FB["<b>fallback</b> unificado · 3 casos<br/>chitchat / econ OOS / ambiguo<br/>sin memoria · salida sanitizada"]
 
     DT --> MM["<b>memory</b><br/>persiste turno + checkpoint<br/>+ sugerencias followup"]
     RG --> MM
     FB --> MM
-    SC --> MM
     MM --> FIN((END))
 
     classDef prep fill:#e8eef9,stroke:#5b7fb5,color:#1a2b4a
@@ -29,13 +27,15 @@ flowchart TD
     classDef guard fill:#fbe9e7,stroke:#c0654f,color:#4a1f14
     class IN,CL,MM prep
     class DT,RG terminal
-    class FB,SC guard
+    class FB guard
 ```
 
 Los tres primeros nodos (`ingest`, `classify`, `router`) son **deterministas y sin LLM**;
-los cuatro terminales generan la respuesta (tres con LLM en streaming) y `memory` cierra el
-turno. La arista condicional (`_route_from_router`, `agent_graph.py`) valida `route_decision`
-contra `{data, rag, fallback, out_of_scope}`; cualquier valor desconocido cae a `fallback`.
+los tres terminales generan la respuesta y `memory` cierra el turno. La arista condicional
+(`_route_from_router`, `agent_graph.py`) valida `route_decision` contra
+`{data, rag, fallback, out_of_scope}` — `fallback` y `out_of_scope` conservan sus strings
+(logs/memoria) pero **convergen en el nodo fallback unificado**, que diferencia el
+comportamiento por `state["fallback_case"]`. Cualquier valor desconocido cae a `fallback`.
 
 ## Componentes principales (`agent_graph.py`)
 
@@ -45,7 +45,7 @@ contra `{data, rag, fallback, out_of_scope}`; cualquier valor desconocido cae a 
 | --- | --- | --- |
 | `question`, `session_id`, `context`, `conversation_history`, `history`, `user_turn_id` | `ingest` | Pregunta saneada, sesión, ventana de memoria, snapshot del turno previo |
 | `classification`, `history_text`, `intent_info` | `classify` | `ClassificationResult` (incluye `router_scores`) + payload ancho para prompts/persistencia |
-| `route_decision`, `routing_reason`, `calendar_intent`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag calendario + envelope + entidades enriquecidas |
+| `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag calendario + caso del fallback + envelope + entidades enriquecidas |
 | `output` | terminal → `memory` | Texto final (memory agrega el bloque `##FOLLOWUP_*`) |
 | `stream_chunks` | terminales (vía writer) | Canal `Topic(str, accumulate=True)` para debug |
 
@@ -90,11 +90,11 @@ que lee los scores en orden jerárquico y **corta en cuanto una decisión resuel
 ```mermaid
 flowchart TD
     A["router_scores<br/>{macro, scope, data, metodologia, calendario}"] --> Q1{"P(macro) ≥ τ_macro (0.5)<br/>¿es macroeconómica?"}
-    Q1 -->|"no · saludo / off-topic"| F1["decision = fallback<br/>reason: macro=0.04&lt;0.50"]
+    Q1 -->|"no · saludo / off-topic"| F1["decision = fallback<br/>caso: chitchat"]
     Q1 -->|sí| Q2{"P(scope) ≥ τ_scope (0.7)<br/>¿es PIB o IMACEC?<br/>⚠ gate crítico"}
-    Q2 -->|"no · IPC, TPM, dólar, UF, autoridades"| S1["decision = out_of_scope<br/>→ nodo scope_block"]
+    Q2 -->|"no · IPC, TPM, dólar, UF, autoridades"| S1["decision = out_of_scope<br/>caso: econ_out_of_scope"]
     Q2 -->|sí| Q3{"¿alguna cabeza de tipo ≥ τ_tipo (0.5)?<br/>max(data, metodologia, calendario)"}
-    Q3 -->|"no · 'other' implícito<br/>(ambigua / continuación)"| F2["decision = fallback"]
+    Q3 -->|"no · ambigua / continuación"| F2["decision = fallback<br/>caso: ambiguous"]
     Q3 -->|"gana calendario"| R1["decision = rag<br/>+ calendar_intent = True"]
     Q3 -->|"gana data"| D1["decision = data"]
     Q3 -->|"gana metodologia"| R2["decision = rag"]
@@ -107,20 +107,20 @@ flowchart TD
     class D1,R1,R2 ok
 ```
 
-| Paso | Condición | Decisión | `intent_cls` derivado |
-|---|---|---|---|
-| 1 | `P(macro) < τ_macro` | `fallback` (saludo / off-topic) | `other` |
-| 2 | `P(scope) < τ_scope` | `out_of_scope` → scope_block | `out_of_scope` |
-| 3 | gana `calendario` | `rag` + `calendar_intent=True` | `calendar` |
-| 3 | gana `data` | `data` | `value` |
-| 3 | gana `metodologia` | `rag` | `method` |
-| 4 | ninguna cabeza de tipo ≥ τ_tipo | `fallback` ("other" implícito) | `other` |
+| Paso | Condición | Decisión | `fallback_case` | `intent_cls` derivado |
+|---|---|---|---|---|
+| 1 | `P(macro) < τ_macro` | `fallback` (saludo / off-topic) | `chitchat` | `other` |
+| 2 | `P(scope) < τ_scope` | `out_of_scope` → nodo fallback | `econ_out_of_scope` | `out_of_scope` |
+| 3 | gana `calendario` | `rag` + `calendar_intent=True` | — | `calendar` |
+| 3 | gana `data` | `data` | — | `value` |
+| 3 | gana `metodologia` | `rag` | — | `method` |
+| 4 | ninguna cabeza de tipo ≥ τ_tipo, o scores ausentes/inválidos | `fallback` | `ambiguous` | `other` |
 
 Propiedades del diseño:
 
 - **Fallback absorbente**: score bajo, ausente o inválido en cualquier nivel **termina** en
-  fallback/scope_block — nunca continúa árbol abajo. Llegar a `data`/`rag` exige ganar las
-  tres decisiones con confianza.
+  el nodo fallback (con el caso que corresponda) — nunca continúa árbol abajo. Llegar a
+  `data`/`rag` exige ganar las tres decisiones con confianza.
 - **Desempate determinista** en el nivel 3: `calendario > data > metodologia` a igual score
   (un score mayor siempre gana a la prioridad).
 - **Umbrales por env**: `ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7` (crítico: un falso
@@ -157,32 +157,31 @@ la salida: higiene de URLs del calendario (`_fix_calendar_url`, `_strip_calendar
 calendario de publicaciones 2026 filtrado a fechas futuras y el footer fuerza la referencia
 canónica al calendario como primera fuente.
 
-### `fallback` (`nodes/llm.py`) — endurecido
+### `fallback` (`nodes/llm.py`) — nodo unificado de 3 casos
 
-Absorbe las ramas `macro<τ` (saludos/off-topic) y "other implícito" del árbol, y es el default
-seguro ante degradaciones. Tres garantías por diseño:
+Absorbe **todos** los casos fuera de flujo del árbol; el comportamiento y el prompt los
+selecciona `state["fallback_case"]` (lo escribe el router):
 
-1. **Sin memoria**: invoca `adapter.stream(question, history=[], intent_info=None)` — la
-   generación no ve conversación previa ni facts (el adapter además ignora historia en modo
-   fallback como cinturón extra).
-2. **Salida sanitizada**: buferea la respuesta completa (nada llega al stream sin sanear) y la
-   pasa por el **sanitizador compartido con scope_block** (`_sanitize_scope_suggestion`):
-   blocklist de temas prohibidos (IPC, TPM, dólar…), exige mención de PIB/IMACEC, sin
-   markdown, truncado a 320 caracteres.
-3. **Respaldo determinístico**: si el LLM falla o la salida no sobrevive el saneo, emite
-   `FALLBACK_SAFE_TEXT`.
+| Caso | Trigger | Respuesta |
+|---|---|---|
+| `chitchat` | `macro < τ` | Saludo cordial + invitación a consultar PIB/IMACEC (sin línea dura) |
+| `econ_out_of_scope` | `scope < τ` | **Guardrail fijo determinista** `"Esta IA responde solamente consultas del PIB e IMACEC."` emitido primero (no depende del LLM) + sugerencia sanitizada |
+| `ambiguous` | piso de tipo, scores ausentes/inválidos, o caso desconocido (default) | Clarificación: ofrece las 3 capacidades (dato / metodología / fechas de publicación) |
 
-El prompt (modo `fallback` en `llm/system_prompt.py`, **fuente única**) tiene dos
-comportamientos: saludo → invitación a consultar PIB/IMACEC; cualquier otra cosa → rechazo +
-redirección, sin responder el tema ni parcialmente.
+Garantías compartidas por los tres casos:
 
-### `scope_block` (`nodes/llm.py`)
+1. **Sin memoria (estructural)**: la generación es UNA invocación directa
+   `_chat.invoke([system(caso), human(pregunta)])` — no pasa por `_build_messages`, no existe
+   parámetro de historia; es imposible que se filtre conversación previa, facts o contexto RAG.
+2. **Salida sanitizada**: se buferea completa (nada llega al stream sin sanear) y pasa por
+   `_sanitize_scope_suggestion`: blocklist de temas prohibidos (IPC, TPM, dólar…), exige
+   mención de PIB/IMACEC, sin markdown, truncado a 320 caracteres.
+3. **Respaldo determinístico por caso**: `FALLBACK_SAFE_TEXT` / `OUT_OF_SCOPE_FALLBACK_SUGGESTION`
+   / `AMBIGUOUS_SAFE_TEXT` si el LLM falla o la salida no sobrevive el saneo.
 
-Preguntas **económicas** fuera de alcance (`scope<τ`: IPC, TPM, dólar, UF, autoridades).
-Salida con estructura fija: primero el guardrail determinista
-`"Esta IA responde solamente consultas del PIB e IMACEC."` (siempre sale, no depende del LLM)
-y luego una sugerencia generada por LLM que pasa por el mismo sanitizador; si no sobrevive,
-texto determinístico de respaldo. Doble barrera contra fuga de temas.
+Los prompts por caso viven en `llm/system_prompt.py` (`build_fallback_message(case)`,
+**fuente única**). Las decisiones `fallback` y `out_of_scope` del router convergen aquí vía el
+mapa de aristas condicionales — los strings se conservan para logs y memoria.
 
 ### `memory` (`nodes/memory.py`)
 
@@ -218,7 +217,7 @@ memoria al generar.
 
 - [02 · Clasificación y ruteo](../../docs/detallado/02-clasificacion-y-ruteo.md) — el árbol en detalle (contrato `routing_tree`, umbrales, qué regex reemplazó cada rama)
 - [01 · Grafo LangGraph](../../docs/detallado/01-grafo-langgraph.md) — `AgentState` campo a campo, streaming, checkpointing
-- [06 · Nodos LLM](../../docs/detallado/06-nodos-llm.md) — rag/fallback/scope_block en profundidad
+- [06 · Nodos LLM](../../docs/detallado/06-nodos-llm.md) — rag y fallback unificado en profundidad
 - [README del orquestador](../README.md)
 - [README raíz del proyecto](../../README.md)
 - [README de datos](../data/README.md)

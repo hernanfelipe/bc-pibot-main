@@ -19,8 +19,7 @@ flowchart LR
       RT{"router (árbol)"}
       DT[data]
       RG[rag]
-      FB[fallback]
-      SC[scope_block]
+      FB["fallback (3 casos)"]
       MM[memory]
    end
    subgraph Backends
@@ -32,8 +31,7 @@ flowchart LR
    UI --> IN --> CL --> RT
    RT -->|"data"| DT --> MM
    RT -->|"metodologia / calendario"| RG --> MM
-   RT -->|"macro<τ u other"| FB --> MM
-   RT -->|"scope<τ"| SC --> MM
+   RT -->|"macro<τ · scope<τ · ambiguo"| FB --> MM
    MM --> UI
    DT -.-> S
    RG -.-> R
@@ -49,22 +47,23 @@ flowchart LR
    `calendario`) + entidades NER normalizadas (JointBERT), y genera `intent_info` estructurado.
 3. **router** ([`graph/nodes/router.py`](./graph/README.md)) aplica el **árbol de decisión** con
    umbrales (`ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`):
-   `macro<τ` → fallback (saludo/off-topic); `scope<τ` → scope_block (econ fuera de alcance);
+   `macro<τ` → fallback caso `chitchat`; `scope<τ` → fallback caso `econ_out_of_scope`;
    si no, gana la cabeza de tipo con mayor score (`calendario` → rag con inyección de calendario,
-   `data` → data, `metodologia` → rag); ninguna sobre el piso → fallback ("other" implícito).
+   `data` → data, `metodologia` → rag); ninguna sobre el piso → fallback caso `ambiguous`.
    Rellena entidades con el historial (el NER del turno actual pisa el backfill) y deja
-   `routing_reason` auditable. Score bajo o ausente nunca continúa árbol abajo.
+   `routing_reason` + `fallback_case` auditables. Score bajo o ausente nunca continúa árbol abajo.
 4. **data** construye `ResolvedEntities`, aplica las reglas de negocio
    (`apply_business_rules`, ver [`rules/`](./rules/README.md)) y produce la fase
    metodológica, tablas, markers de CSV/gráfico y follow-ups.
 5. **rag** alimenta `LLMAdapter` con el retriever creado por `rag/rag_factory.py` (PGVector/FAISS/Chroma);
    con `calendar_intent=True` inyecta el calendario de publicaciones y el link canónico en el footer.
-6. **fallback** (endurecido) responde saludos e invita a consultar PIB/IMACEC; NUNCA responde el tema
-   fuera de alcance ni usa memoria conversacional (genera con `history=[]` + sanitizador compartido;
-   respaldo determinístico si el LLM falla).
-7. **scope_block** emite el guardrail fijo "Esta IA responde solamente consultas del PIB e IMACEC"
-   + una sugerencia sanitizada, para preguntas económicas fuera de alcance (IPC, TPM, dólar, UF…).
-8. **memory** sincroniza la salida completa con LangGraph checkpoints + Postgres (o `MemorySaver` en
+6. **fallback** (unificado, 3 casos según `fallback_case`): saluda e invita (`chitchat`); emite el
+   guardrail fijo "Esta IA responde solamente consultas del PIB e IMACEC" + sugerencia sanitizada
+   (`econ_out_of_scope`: IPC, TPM, dólar, UF…); o pide clarificación ofreciendo dato/metodología/
+   calendario (`ambiguous`). NUNCA responde el tema fuera de alcance ni usa memoria conversacional
+   (invocación directa solo con el prompt del caso + la pregunta; sanitizador compartido; respaldo
+   determinístico por caso si el LLM falla).
+7. **memory** sincroniza la salida completa con LangGraph checkpoints + Postgres (o `MemorySaver` en
    local) y conserva metadata relevante (por ejemplo, dominios de gráficos detectados en la salida).
    El fallback escribe su turno aquí, pero no lee memoria al generar.
 

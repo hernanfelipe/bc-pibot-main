@@ -48,7 +48,7 @@ Constantes a nivel de módulo consumidas por el resto del código (`PREDICT_URL`
 | | `PREDICT_TIMEOUT_SECONDS` | 10 | Timeout de clasificación |
 | | `PIBOT_INTENT_CONFIDENCE_THRESHOLD` | 0.65 | Umbral heads activity/region/investment |
 | Router (árbol) | `ROUTER_TAU_MACRO` | 0.5 | Nivel 1: bajo el umbral ⇒ fallback (saludo/off-topic) |
-| | `ROUTER_TAU_SCOPE` | **0.7** | Nivel 2 (gate crítico): bajo el umbral ⇒ scope_block |
+| | `ROUTER_TAU_SCOPE` | **0.7** | Nivel 2 (gate crítico): bajo el umbral ⇒ fallback caso `econ_out_of_scope` (guardrail) |
 | | `ROUTER_TAU_TYPE` | 0.5 | Nivel 3: piso para data/metodologia/calendario; ninguna ⇒ fallback |
 | Datos BDE | `BDE_USER`/`BDE_PASS` (alias `BCCH_USER`/`BCCH_PASS`) | — | API SieteRestWS (ingesta) |
 | | `BDE_BASE_URL`, `BDE_TIMEOUT_SEC` | URL oficial / 15 | |
@@ -143,7 +143,7 @@ El **Dockerfile multi-stage** (`backend/Dockerfile`) es parte del diseño de dat
 
 ### 4.1 Tests (`tests/`)
 
-`uv run pytest tests/`. La suite (~30 archivos) cubre: ruteo por árbol (`test_tree_router` — ramas, umbrales, desempates, scores ausentes), nodos guardrail (`test_out_of_scope_gate` — scope_block, fallback sin memoria y sanitizador compartido), reglas de negocio (`test_rule01_contribution`, `test_rule10_participaciones`, `test_imacec_serie_selection`, `test_historical_pib_range`), normalizadores (`test_normalizer_*`, `test_period_normalizer_quarters`), clasificador (`test_classifier_agent`), instrucciones del nodo DATA (`test_response_metric_priority_instruction`, `test_calendar_injection` — inyección por flag `calendar_intent`, `test_rag_sources_footer`), memoria (`test_memory_adapter`, `test_intent_store_pg`, `test_memory_node_resolved_intent_persistence`) y streaming del grafo (`test_agent_graph_streaming`). Verificación end-to-end del ruteo con backends stub: `python tools/e2e_tree_router.py` (6 preguntas canónicas, una por rama del árbol). Los tests con dependencias externas (Postgres/Redis/data_store runtime) fallan en un entorno sin esos servicios — no requieren red OpenAI (mockean adapters).
+`uv run pytest tests/`. La suite (~30 archivos) cubre: ruteo por árbol (`test_tree_router` — ramas, umbrales, desempates, scores ausentes, `fallback_case`), nodo fallback unificado (`test_out_of_scope_gate` — 3 casos, no-memoria estructural y sanitizador compartido), reglas de negocio (`test_rule01_contribution`, `test_rule10_participaciones`, `test_imacec_serie_selection`, `test_historical_pib_range`), normalizadores (`test_normalizer_*`, `test_period_normalizer_quarters`), clasificador (`test_classifier_agent`), instrucciones del nodo DATA (`test_response_metric_priority_instruction`, `test_calendar_injection` — inyección por flag `calendar_intent`, `test_rag_sources_footer`), memoria (`test_memory_adapter`, `test_intent_store_pg`, `test_memory_node_resolved_intent_persistence`) y streaming del grafo (`test_agent_graph_streaming`). Verificación end-to-end del ruteo con backends stub: `python tools/e2e_tree_router.py` (6 preguntas canónicas, una por rama del árbol). Los tests con dependencias externas (Postgres/Redis/data_store runtime) fallan en un entorno sin esos servicios — no requieren red OpenAI (mockean adapters).
 
 ### 4.2 QA automatizado (`qa/automator/`)
 

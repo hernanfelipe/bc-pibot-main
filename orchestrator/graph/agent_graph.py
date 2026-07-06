@@ -23,7 +23,6 @@ from .nodes import (
     make_memory_node,
     make_rag_node,
     make_router_node,
-    make_scope_block_node,
 )
 from .state import (
     AgentState,
@@ -88,11 +87,6 @@ def fallback_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
     return node_fn(state, writer=writer)
 
 
-def scope_block_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-    node_fn = make_scope_block_node(_FALLBACK_LLM)
-    return node_fn(state, writer=writer)
-
-
 def memory_node(state: AgentState) -> AgentState:
     node_fn = make_memory_node(_MEMORY, _INTENT_STORE)
     return node_fn(state)
@@ -119,7 +113,6 @@ def build_graph():
     data = make_data_node(_MEMORY)
     rag = make_rag_node(_RAG_LLM)
     fallback = make_fallback_node(_FALLBACK_LLM)
-    scope_block = make_scope_block_node(_FALLBACK_LLM)
     memory = make_memory_node(_MEMORY, _INTENT_STORE)
 
     builder.add_node("ingest", ingest)
@@ -128,21 +121,22 @@ def build_graph():
     builder.add_node("data", data)
     builder.add_node("rag", rag)
     builder.add_node("fallback", fallback)
-    builder.add_node("scope_block", scope_block)
     builder.add_node("memory", memory)
 
     builder.add_edge(START, "ingest")
     builder.add_edge("ingest", "classify")
     builder.add_edge("classify", "router")
+    # `fallback` y `out_of_scope` conservan sus strings (logs/memoria) pero
+    # convergen en el nodo fallback unificado, que diferencia el comportamiento
+    # por state["fallback_case"].
     builder.add_conditional_edges(
         "router",
         _route_from_router,
-        {"data": "data", "rag": "rag", "fallback": "fallback", "out_of_scope": "scope_block"},
+        {"data": "data", "rag": "rag", "fallback": "fallback", "out_of_scope": "fallback"},
     )
     builder.add_edge("data", "memory")
     builder.add_edge("rag", "memory")
     builder.add_edge("fallback", "memory")
-    builder.add_edge("scope_block", "memory")
     builder.add_edge("memory", END)
 
     checkpointer = getattr(_MEMORY, "saver", None)

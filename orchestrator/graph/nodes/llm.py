@@ -19,6 +19,12 @@ from ...llm.llm_adapter import (
     CALENDAR_LINK_MD,
     CALENDAR_LINK_LABEL,
 )
+from ...llm.system_prompt import build_fallback_message
+from .router import (
+    FALLBACK_CASE_AMBIGUOUS,
+    FALLBACK_CASE_CHITCHAT,
+    FALLBACK_CASE_ECON_OOS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -257,67 +263,15 @@ def make_rag_node(llm_adapter):
     return rag_node
 
 
-# Texto determinístico de respaldo del fallback: se usa cuando el LLM no está
-# disponible, falla, o su salida no pasa el sanitizador compartido.
-FALLBACK_SAFE_TEXT = (
-    "Puedo ayudarte con consultas sobre el PIB y el IMACEC de Chile. Por "
-    "ejemplo, puedes preguntarme por la variación mensual del IMACEC o la "
-    "variación trimestral del PIB."
-)
-
-
-def make_fallback_node(llm_adapter):
-    """Nodo fallback endurecido (ramas macro<τ y 'other implícito' del árbol).
-
-    Garantías:
-      - NO usa memoria: invoca al LLM con history=[] e intent_info=None, de
-        modo que la generación no ve la conversación previa ni facts.
-      - Salida saneada con el mismo sanitizador de scope_block (blocklist de
-        temas prohibidos, sin markdown, truncado defensivo); si la salida no
-        pasa, se emite FALLBACK_SAFE_TEXT determinístico.
-      - Se buferea la generación completa antes de emitir, para que ningún
-        chunk prohibido se filtre al stream.
-    """
-
-    def fallback_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-        question = state.get("question", "")
-        if not question:
-            text = "No recibí una pregunta para responder."
-            _emit_stream_chunk(text, writer)
-            return {"output": text}
-
-        raw = ""
-        if llm_adapter is not None:
-            try:
-                raw = "".join(
-                    _ensure_text(chunk)
-                    for chunk in llm_adapter.stream(question, history=[], intent_info=None)
-                )
-            except Exception:
-                logger.exception("[FALLBACK_NODE] Generation failed; using safe text")
-                raw = ""
-
-        if _is_generation_error_output(raw):
-            raw = ""
-
-        output = _sanitize_scope_suggestion(raw)
-        if not output:
-            output = FALLBACK_SAFE_TEXT
-
-        _emit_stream_chunk(output, writer)
-        logger.info(
-            "[FALLBACK_NODE] Completado | output_len=%d | sanitized=%s",
-            len(output),
-            output == FALLBACK_SAFE_TEXT,
-        )
-        return {"output": output}
-
-    return fallback_node
+# El nodo fallback unificado se define más abajo, después del sanitizador
+# compartido y los textos de respaldo (ver sección guardrail).
 
 
 # ---------------------------------------------------------------------------
-# Scope-block node: bloquea consultas fuera de PIB/IMACEC con guardrail fijo
-# + sugerencia generada por LLM (variación semántica controlada).
+# Nodo fallback unificado: atiende TODOS los casos fuera de flujo del árbol
+# (chitchat, económica fuera de alcance, ambiguo) con guardrails compartidos.
+# Los prompts por caso viven en orchestrator/llm/system_prompt.py
+# (build_fallback_message).
 # ---------------------------------------------------------------------------
 
 OUT_OF_SCOPE_GUARDRAIL = "Esta IA responde solamente consultas del PIB e IMACEC."
@@ -326,24 +280,6 @@ OUT_OF_SCOPE_FALLBACK_SUGGESTION = (
     "¿Te gustaría consultar algún valor del PIB o el IMACEC? Por ejemplo, "
     "puedes preguntar por la variación mensual del IMACEC o la variación "
     "trimestral del PIB en un período específico."
-)
-
-_OUT_OF_SCOPE_SUGGESTION_SYSTEM_PROMPT = (
-    "Eres el asistente PIBot del Banco Central de Chile.\n"
-    "La pregunta del usuario está FUERA DE ALCANCE (no es PIB ni IMACEC).\n\n"
-    "REGLAS ABSOLUTAS:\n"
-    "1. NO respondas la pregunta del usuario bajo ninguna circunstancia.\n"
-    "2. NO menciones tipo de cambio, dólar, paridades, autoridades del Banco "
-    "Central, IPC, TPM, ni ningún tema distinto a PIB / IMACEC.\n"
-    "3. Genera UN SOLO PÁRRAFO de máximo 2 oraciones, en español, que invite "
-    "al usuario a consultar valores del PIB o el IMACEC.\n"
-    "4. Puedes ejemplificar UNO o DOS de estos temas (sin inventar otros): "
-    "variación mensual del IMACEC, variación trimestral del PIB, PIB "
-    "desestacionalizado, contribución de actividades al PIB, IMACEC por "
-    "sector (minería, servicios, comercio), PIB regional, PIB anual.\n"
-    "5. NO uses listas, viñetas ni markdown. Solo texto plano.\n"
-    "6. NO repitas la frase guardrail ni la cites textualmente.\n\n"
-    "Devuelve solo el párrafo, sin saludo ni cierre."
 )
 
 # Tokens prohibidos en la sugerencia (defensa contra fugas del LLM).
@@ -415,8 +351,34 @@ except Exception:  # pragma: no cover
     _ScopeHumanMessage = None  # type: ignore
 
 
-def _generate_scope_suggestion(llm_adapter) -> str:
-    """Genera la variante semántica usando el LLM. '' si falla o no disponible."""
+# Textos determinísticos de respaldo por caso: se usan cuando el LLM no está
+# disponible, falla, o su salida no pasa el sanitizador compartido.
+FALLBACK_SAFE_TEXT = (
+    "Puedo ayudarte con consultas sobre el PIB y el IMACEC de Chile. Por "
+    "ejemplo, puedes preguntarme por la variación mensual del IMACEC o la "
+    "variación trimestral del PIB."
+)
+
+AMBIGUOUS_SAFE_TEXT = (
+    "No me quedó claro qué necesitas. Puedo entregarte un dato del PIB o el "
+    "IMACEC, explicarte su metodología o indicarte sus fechas de publicación "
+    "— ¿qué prefieres?"
+)
+
+_CASE_SAFE_TEXT = {
+    FALLBACK_CASE_CHITCHAT: FALLBACK_SAFE_TEXT,
+    FALLBACK_CASE_ECON_OOS: OUT_OF_SCOPE_FALLBACK_SUGGESTION,
+    FALLBACK_CASE_AMBIGUOUS: AMBIGUOUS_SAFE_TEXT,
+}
+
+
+def _generate_fallback_reply(llm_adapter, question: str, case: str) -> str:
+    """Genera la respuesta del caso con UNA invocación directa al chat.
+
+    No pasa por ``_build_messages``: el LLM solo ve el prompt del caso y la
+    pregunta — estructuralmente imposible que se filtre historia, facts o
+    contexto RAG. Retorna '' si falla o no hay backend.
+    """
     if llm_adapter is None:
         return ""
     chat = getattr(llm_adapter, "_chat", None)
@@ -424,55 +386,76 @@ def _generate_scope_suggestion(llm_adapter) -> str:
         return ""
     try:
         msgs = [
-            _ScopeSystemMessage(content=_OUT_OF_SCOPE_SUGGESTION_SYSTEM_PROMPT),
-            _ScopeHumanMessage(content="Genera la sugerencia ahora."),
+            _ScopeSystemMessage(content=build_fallback_message(case)),
+            _ScopeHumanMessage(content=question),
         ]
-        # Una sola invocación (sin streaming) para latencia y simplicidad.
         out = chat.invoke(msgs)
         text = getattr(out, "content", None) or str(out)
         return _ensure_text(text)
     except Exception:
-        logger.exception("[SCOPE_BLOCK] Variant generation failed; using fallback")
+        logger.exception("[FALLBACK_NODE] Reply generation failed (case=%s)", case)
         return ""
 
 
-def make_scope_block_node(llm_adapter=None):
-    """Nodo determinístico para preguntas fuera de alcance (no PIB/IMACEC).
+def make_fallback_node(llm_adapter=None):
+    """Nodo fallback unificado: todos los casos fuera de flujo del árbol.
 
-    Estructura de salida:
-      <GUARDRAIL fijo>\\n\\n<sugerencia variable>
-    Si el LLM no produce una sugerencia válida → texto fallback determinístico.
+    Comportamiento por ``state["fallback_case"]`` (lo escribe el router):
+      - chitchat           → saludo cordial + invitación a PIB/IMACEC.
+      - econ_out_of_scope  → guardrail fijo (determinista, siempre primero)
+                             + sugerencia sanitizada.
+      - ambiguous          → clarificación (dato / metodología / calendario).
+                             También es el default si el caso falta.
+
+    Garantías compartidas:
+      - Sin memoria: la generación no recibe historia ni intent_info
+        (invocación directa con solo prompt del caso + pregunta).
+      - Buffer completo antes de emitir; salida por el sanitizador compartido
+        (blocklist, exige PIB/IMACEC, sin markdown, truncado defensivo).
+      - Texto seguro determinístico por caso si la generación no sobrevive.
     """
 
-    def scope_block_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-        # 1. Emitir guardrail fijo.
-        first_chunk = OUT_OF_SCOPE_GUARDRAIL + "\n\n"
-        _emit_stream_chunk(first_chunk, writer)
+    def fallback_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
+        question = state.get("question", "")
+        if not question:
+            text = "No recibí una pregunta para responder."
+            _emit_stream_chunk(text, writer)
+            return {"output": text}
 
-        # 2. Generar variante o fallback.
-        raw_suggestion = _generate_scope_suggestion(llm_adapter)
-        suggestion = _sanitize_scope_suggestion(raw_suggestion)
-        if not suggestion:
-            suggestion = OUT_OF_SCOPE_FALLBACK_SUGGESTION
+        case = state.get("fallback_case") or FALLBACK_CASE_AMBIGUOUS
+        if case not in _CASE_SAFE_TEXT:
+            case = FALLBACK_CASE_AMBIGUOUS
 
-        _emit_stream_chunk(suggestion, writer)
+        # Guardrail institucional: solo para económicas fuera de alcance,
+        # emitido primero y de forma determinista (no depende del LLM).
+        prefix = ""
+        if case == FALLBACK_CASE_ECON_OOS:
+            prefix = OUT_OF_SCOPE_GUARDRAIL + "\n\n"
+            _emit_stream_chunk(prefix, writer)
 
-        output = f"{OUT_OF_SCOPE_GUARDRAIL}\n\n{suggestion}"
+        raw = _generate_fallback_reply(llm_adapter, question, case)
+        reply = _sanitize_scope_suggestion(raw)
+        if not reply:
+            reply = _CASE_SAFE_TEXT[case]
+
+        _emit_stream_chunk(reply, writer)
+        output = f"{prefix}{reply}"
         logger.info(
-            "[SCOPE_BLOCK] Out-of-scope question handled | output_len=%d | variant_used=%s",
+            "[FALLBACK_NODE] case=%s | output_len=%d | deterministic=%s",
+            case,
             len(output),
-            bool(raw_suggestion and suggestion != OUT_OF_SCOPE_FALLBACK_SUGGESTION),
+            reply == _CASE_SAFE_TEXT[case],
         )
-        return {"output": output, "route_decision": "out_of_scope"}
+        return {"output": output}
 
-    return scope_block_node
+    return fallback_node
 
 
 __all__ = [
     "make_rag_node",
     "make_fallback_node",
-    "make_scope_block_node",
     "OUT_OF_SCOPE_GUARDRAIL",
     "OUT_OF_SCOPE_FALLBACK_SUGGESTION",
     "FALLBACK_SAFE_TEXT",
+    "AMBIGUOUS_SAFE_TEXT",
 ]

@@ -55,46 +55,48 @@ def _scores(
 
 
 @pytest.mark.parametrize(
-    "scores,decision,calendar,label",
+    "scores,decision,calendar,label,case",
     [
-        # Nivel 1: macro bajo → fallback (saludo / off-topic)
-        (_scores(macro=0.2), "fallback", False, "other"),
-        (_scores(macro=0.49), "fallback", False, "other"),
-        # Nivel 2: scope bajo → out_of_scope (econ fuera de alcance)
-        (_scores(scope=0.3, data=0.9), "out_of_scope", False, "out_of_scope"),
-        (_scores(scope=0.69, data=0.9), "out_of_scope", False, "out_of_scope"),
-        # Nivel 3: gana data → data
-        (_scores(data=0.9), "data", False, "value"),
+        # Nivel 1: macro bajo → fallback caso chitchat (saludo / off-topic)
+        (_scores(macro=0.2), "fallback", False, "other", "chitchat"),
+        (_scores(macro=0.49), "fallback", False, "other", "chitchat"),
+        # Nivel 2: scope bajo → out_of_scope caso econ_out_of_scope
+        (_scores(scope=0.3, data=0.9), "out_of_scope", False, "out_of_scope", "econ_out_of_scope"),
+        (_scores(scope=0.69, data=0.9), "out_of_scope", False, "out_of_scope", "econ_out_of_scope"),
+        # Nivel 3: gana data → data (sin caso fallback)
+        (_scores(data=0.9), "data", False, "value", None),
         # Nivel 3: gana metodologia → rag
-        (_scores(metodologia=0.8), "rag", False, "method"),
+        (_scores(metodologia=0.8), "rag", False, "method", None),
         # Nivel 3: gana calendario → rag + calendar_intent
-        (_scores(calendario=0.9, data=0.6), "rag", True, "calendar"),
-        # Nivel 3: ninguna cabeza de tipo supera el piso → "other" implícito
-        (_scores(data=0.4, metodologia=0.3, calendario=0.2), "fallback", False, "other"),
+        (_scores(calendario=0.9, data=0.6), "rag", True, "calendar", None),
+        # Nivel 3: ninguna cabeza de tipo supera el piso → caso ambiguous
+        (_scores(data=0.4, metodologia=0.3, calendario=0.2), "fallback", False, "other", "ambiguous"),
         # Umbrales inclusivos: score == τ pasa
-        (_scores(macro=0.5, scope=0.7, data=0.5), "data", False, "value"),
+        (_scores(macro=0.5, scope=0.7, data=0.5), "data", False, "value", None),
     ],
 )
-def test_tree_branches(scores, decision, calendar, label):
-    got_decision, reason, got_calendar, got_label = resolve_tree_route(scores, TAUS)
+def test_tree_branches(scores, decision, calendar, label, case):
+    got_decision, reason, got_calendar, got_label, got_case = resolve_tree_route(scores, TAUS)
     assert got_decision == decision, f"scores={scores} reason={reason}"
     assert got_calendar is calendar
     assert got_label == label
+    assert got_case == case
     assert reason  # siempre auditable
 
 
 def test_tie_break_prefers_calendario_over_data():
     scores = _scores(calendario=0.8, data=0.8, metodologia=0.8)
-    decision, reason, calendar, label = resolve_tree_route(scores, TAUS)
+    decision, reason, calendar, label, case = resolve_tree_route(scores, TAUS)
     assert decision == "rag"
     assert calendar is True
     assert label == "calendar"
+    assert case is None
     assert reason.startswith("calendario=")
 
 
 def test_higher_score_beats_priority():
     scores = _scores(calendario=0.55, data=0.95)
-    decision, _, calendar, label = resolve_tree_route(scores, TAUS)
+    decision, _, calendar, label, _ = resolve_tree_route(scores, TAUS)
     assert decision == "data"
     assert calendar is False
     assert label == "value"
@@ -107,28 +109,31 @@ def test_higher_score_beats_priority():
 
 @pytest.mark.parametrize("scores", [None, {}, "no-dict", 0.9])
 def test_missing_scores_fallback(scores):
-    decision, reason, calendar, label = resolve_tree_route(scores, TAUS)  # type: ignore[arg-type]
+    decision, reason, calendar, label, case = resolve_tree_route(scores, TAUS)  # type: ignore[arg-type]
     assert decision == "fallback"
     assert "ausentes" in reason
     assert calendar is False
     assert label == "other"
+    assert case == "ambiguous"  # degradación → clarificación
 
 
 def test_missing_macro_key_fallback():
-    decision, reason, _, _ = resolve_tree_route({"scope": 0.9, "data": 0.9}, TAUS)
+    decision, reason, _, _, case = resolve_tree_route({"scope": 0.9, "data": 0.9}, TAUS)
     assert decision == "fallback"
     assert "macro" in reason
+    assert case == "ambiguous"
 
 
 def test_missing_scope_key_fallback():
-    decision, reason, _, _ = resolve_tree_route({"macro": 0.9, "data": 0.9}, TAUS)
+    decision, reason, _, _, case = resolve_tree_route({"macro": 0.9, "data": 0.9}, TAUS)
     assert decision == "fallback"
     assert "scope" in reason
+    assert case == "ambiguous"
 
 
 def test_invalid_score_types_are_ignored():
     scores = _scores(data="alto", metodologia=None, calendario=0.6)
-    decision, _, calendar, _ = resolve_tree_route(scores, TAUS)
+    decision, _, calendar, _, _ = resolve_tree_route(scores, TAUS)
     assert decision == "rag"
     assert calendar is True
 
@@ -151,7 +156,7 @@ def test_env_threshold_override(monkeypatch):
     monkeypatch.setenv("ROUTER_TAU_SCOPE", "0.9")
     taus = get_router_thresholds()
     assert taus["scope"] == 0.9
-    decision, _, _, _ = resolve_tree_route(_scores(scope=0.8, data=0.9), taus)
+    decision, _, _, _, _ = resolve_tree_route(_scores(scope=0.8, data=0.9), taus)
     assert decision == "out_of_scope"
 
 
@@ -191,6 +196,7 @@ def test_router_node_routes_data_and_builds_envelope():
     assert out["route_decision"] == "data"
     assert out["routing_reason"].startswith("data=")
     assert out["calendar_intent"] is False
+    assert out["fallback_case"] == ""  # se refresca en cada turno (pisa stale)
     envelope = out["intent"]
     assert envelope["intent_cls"] == "value"
     assert envelope["macro_cls"] == 1
@@ -218,6 +224,7 @@ def test_router_node_out_of_scope_envelope():
     out = node(_state(_scores(scope=0.2, data=0.9), question="cuál es el ipc"))
     assert out["route_decision"] == "out_of_scope"
     assert out["intent"]["intent_cls"] == "out_of_scope"
+    assert out["fallback_case"] == "econ_out_of_scope"
 
 
 def test_router_node_macro_low_marks_other():
@@ -226,6 +233,7 @@ def test_router_node_macro_low_marks_other():
     assert out["route_decision"] == "fallback"
     assert out["intent"]["macro_cls"] == 0
     assert out["intent"]["intent_cls"] == "other"
+    assert out["fallback_case"] == "chitchat"
 
 
 def test_router_node_missing_scores_safe_fallback():
@@ -234,6 +242,7 @@ def test_router_node_missing_scores_safe_fallback():
     assert out["route_decision"] == "fallback"
     assert "ausentes" in out["routing_reason"]
     assert out["router_scores"] == {}
+    assert out["fallback_case"] == "ambiguous"
 
 
 def test_router_node_reads_scores_from_intent_info():

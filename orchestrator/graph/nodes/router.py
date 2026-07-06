@@ -51,6 +51,20 @@ _TYPE_DECISION = {"calendario": "rag", "data": "data", "metodologia": "rag"}
 # Etiquetas derivadas para IntentEnvelope / intent_store / memoria.
 _TYPE_INTENT_LABEL = {"calendario": "calendar", "data": "value", "metodologia": "method"}
 
+# Casos del nodo fallback unificado: determinan comportamiento y prompt.
+#   chitchat           → saludo / off-topic (macro < τ)
+#   econ_out_of_scope  → económica fuera de alcance (scope < τ); línea guardrail
+#   ambiguous          → ninguna cabeza de tipo sobre el piso, o scores
+#                        ausentes/inválidos (degradación); pide clarificación
+FALLBACK_CASE_CHITCHAT = "chitchat"
+FALLBACK_CASE_ECON_OOS = "econ_out_of_scope"
+FALLBACK_CASE_AMBIGUOUS = "ambiguous"
+FALLBACK_CASES = (
+    FALLBACK_CASE_CHITCHAT,
+    FALLBACK_CASE_ECON_OOS,
+    FALLBACK_CASE_AMBIGUOUS,
+)
+
 
 def _env_tau(name: str, default: float) -> float:
     try:
@@ -80,33 +94,42 @@ def _score(scores: Dict[str, Any], head: str) -> Optional[float]:
 def resolve_tree_route(
     scores: Optional[Dict[str, Any]],
     thresholds: Optional[Dict[str, float]] = None,
-) -> Tuple[str, str, bool, str]:
+) -> Tuple[str, str, bool, str, Optional[str]]:
     """Lectura pura del árbol de decisión.
 
     Returns:
-        (decision, reason, calendar_intent, intent_label)
+        (decision, reason, calendar_intent, intent_label, fallback_case)
         decision ∈ {"data", "rag", "fallback", "out_of_scope"}
+        fallback_case ∈ FALLBACK_CASES para decisiones fallback/out_of_scope;
+        None para data/rag.
     """
     taus = thresholds or get_router_thresholds()
 
     if not isinstance(scores, dict) or not scores:
-        return "fallback", "router_scores ausentes", False, "other"
+        return "fallback", "router_scores ausentes", False, "other", FALLBACK_CASE_AMBIGUOUS
 
     macro = _score(scores, "macro")
     if macro is None:
-        return "fallback", "score de macro ausente", False, "other"
+        return "fallback", "score de macro ausente", False, "other", FALLBACK_CASE_AMBIGUOUS
     if macro < taus["macro"]:
-        return "fallback", f"macro={macro:.2f}<{taus['macro']:.2f}", False, "other"
+        return (
+            "fallback",
+            f"macro={macro:.2f}<{taus['macro']:.2f}",
+            False,
+            "other",
+            FALLBACK_CASE_CHITCHAT,
+        )
 
     scope = _score(scores, "scope")
     if scope is None:
-        return "fallback", "score de scope ausente", False, "other"
+        return "fallback", "score de scope ausente", False, "other", FALLBACK_CASE_AMBIGUOUS
     if scope < taus["scope"]:
         return (
             "out_of_scope",
             f"scope={scope:.2f}<{taus['scope']:.2f}",
             False,
             "out_of_scope",
+            FALLBACK_CASE_ECON_OOS,
         )
 
     best_head: Optional[str] = None
@@ -124,6 +147,7 @@ def resolve_tree_route(
             f"ninguna cabeza de tipo >= {taus['type']:.2f}",
             False,
             "other",
+            FALLBACK_CASE_AMBIGUOUS,
         )
 
     return (
@@ -131,6 +155,7 @@ def resolve_tree_route(
         f"{best_head}={best_score:.2f}",
         best_head == "calendario",
         _TYPE_INTENT_LABEL[best_head],
+        None,
     )
 
 
@@ -161,7 +186,9 @@ def make_router_node():
         question = state.get("question", "")
         scores = _extract_scores_from_state(state)
         thresholds = get_router_thresholds()
-        decision, reason, calendar_intent, intent_label = resolve_tree_route(scores, thresholds)
+        decision, reason, calendar_intent, intent_label, fallback_case = resolve_tree_route(
+            scores, thresholds
+        )
 
         if not scores:
             logger.error(
@@ -234,12 +261,14 @@ def make_router_node():
         }
         intent_info["routing_reason"] = reason
         intent_info["calendar_intent"] = calendar_intent
+        intent_info["fallback_case"] = fallback_case or ""
 
         logger.info(
-            "[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=%s | reason=%s | calendar=%s | question=%r",
+            "[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=%s | reason=%s | calendar=%s | case=%s | question=%r",
             decision,
             reason,
             calendar_intent,
+            fallback_case,
             question[:120],
         )
 
@@ -247,6 +276,9 @@ def make_router_node():
             "route_decision": decision,
             "routing_reason": reason,
             "calendar_intent": calendar_intent,
+            # Siempre presente (vacío en data/rag) para pisar valores stale del
+            # checkpoint del turno anterior.
+            "fallback_case": fallback_case or "",
             "router_scores": intent_info["router_scores"],
             "intent": intent_envelope,
             "entities": entities,
@@ -264,4 +296,8 @@ __all__ = [
     "TAU_MACRO_DEFAULT",
     "TAU_SCOPE_DEFAULT",
     "TAU_TYPE_DEFAULT",
+    "FALLBACK_CASE_CHITCHAT",
+    "FALLBACK_CASE_ECON_OOS",
+    "FALLBACK_CASE_AMBIGUOUS",
+    "FALLBACK_CASES",
 ]

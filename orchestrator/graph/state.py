@@ -54,6 +54,7 @@ class AgentState(TypedDict, total=False):
     router_scores: Dict[str, float]
     routing_reason: str
     calendar_intent: bool
+    fallback_case: str
     output: str
     stream_chunks: Annotated[List[str], Topic(str, accumulate=True)]
     parsed_point: Optional[str]

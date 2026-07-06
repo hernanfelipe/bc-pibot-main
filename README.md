@@ -96,12 +96,10 @@ flowchart LR
             IN[ingest] --> CL[classify] --> RT{"router (árbol)"}
             RT -->|"data ganadora"| DT[data]
             RT -->|"metodologia / calendario"| RG[rag]
-            RT -->|"macro<τ u other implícito"| FB[fallback]
-            RT -->|"scope<τ (econ OOS)"| SC[scope_block]
+            RT -->|"macro<τ · scope<τ · ambiguo"| FB["fallback (3 casos)"]
             DT --> MM[memory]
             RG --> MM
             FB --> MM
-            SC --> MM
         end
     end
     subgraph Services

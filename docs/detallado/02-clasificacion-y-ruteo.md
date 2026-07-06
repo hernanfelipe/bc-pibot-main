@@ -60,7 +60,7 @@ Semántica de cada *head*:
 | Head | Pregunta que responde | Para qué se usa |
 |---|---|---|
 | `routing_tree.macro` | ¿Es una pregunta macroeconómica? | Nivel 1 del árbol: bajo umbral ⇒ fallback (saludo/off-topic) |
-| `routing_tree.scope` | ¿Es sobre PIB o IMACEC? (IPC/TPM/dólar ⇒ 0) | Nivel 2: bajo umbral ⇒ scope_block |
+| `routing_tree.scope` | ¿Es sobre PIB o IMACEC? (IPC/TPM/dólar ⇒ 0) | Nivel 2: bajo umbral ⇒ fallback caso `econ_out_of_scope` |
 | `routing_tree.data` | ¿Pide un dato/cifra? | Nivel 3: gana ⇒ nodo DATA |
 | `routing_tree.metodologia` | ¿Pide una explicación metodológica? | Nivel 3: gana ⇒ nodo RAG |
 | `routing_tree.calendario` | ¿Pregunta por fechas de publicación? | Nivel 3: gana ⇒ RAG + inyección del calendario |
@@ -127,30 +127,34 @@ El nodo `router` (`orchestrator/graph/nodes/router.py`) es el **cerebro del rute
 ```mermaid
 flowchart TD
     A["router_scores (setfit 5 cabezas)"] --> B{"P(macro) ≥ τ_macro (0.5)\n¿es macroeconómica?"}
-    B -- "no · saludo / off-topic" --> FB1["decision='fallback'\nreason: macro=0.04<0.50"]
+    B -- "no · saludo / off-topic" --> FB1["decision='fallback'\ncaso: chitchat"]
     B -- sí --> C{"P(scope) ≥ τ_scope (0.7)\n¿es PIB o IMACEC?"}
-    C -- "no · IPC, TPM, dólar, UF…" --> SC["decision='out_of_scope'\n→ nodo scope_block"]
+    C -- "no · IPC, TPM, dólar, UF…" --> SC["decision='out_of_scope'\ncaso: econ_out_of_scope"]
     C -- sí --> D{"¿alguna cabeza de tipo ≥ τ_tipo (0.5)?\nmax(data, metodologia, calendario)"}
-    D -- "no · 'other' implícito" --> FB2["decision='fallback'"]
+    D -- "no · ambigua / continuación" --> FB2["decision='fallback'\ncaso: ambiguous"]
     D -- "gana data" --> DT["decision='data'"]
     D -- "gana metodologia" --> RG["decision='rag'"]
     D -- "gana calendario" --> RGC["decision='rag'\n+ calendar_intent=True"]
 ```
 
+Las decisiones `fallback` y `out_of_scope` convergen en el **nodo fallback
+unificado** ([06 §5](06-nodos-llm.md)); `fallback_case` determina el
+comportamiento (saludo / guardrail / clarificación).
+
 ### 3.1 La tabla del árbol
 
-| Paso | Condición | Decisión | Etiqueta derivada (`intent_cls`) |
-|---|---|---|---|
-| 1 | `P(macro) < τ_macro` | `fallback` (saludo / off-topic) | `other` |
-| 2 | `P(scope) < τ_scope` | `out_of_scope` → scope_block | `out_of_scope` |
-| 3 | gana `calendario` (≥ τ_tipo) | `rag` + `calendar_intent=True` | `calendar` |
-| 3 | gana `data` | `data` | `value` |
-| 3 | gana `metodologia` | `rag` | `method` |
-| 4 | ninguna cabeza de tipo ≥ τ_tipo | `fallback` ("other" implícito: ambigua/continuación) | `other` |
+| Paso | Condición | Decisión | `fallback_case` | Etiqueta derivada (`intent_cls`) |
+|---|---|---|---|---|
+| 1 | `P(macro) < τ_macro` | `fallback` (saludo / off-topic) | `chitchat` | `other` |
+| 2 | `P(scope) < τ_scope` | `out_of_scope` → nodo fallback | `econ_out_of_scope` | `out_of_scope` |
+| 3 | gana `calendario` (≥ τ_tipo) | `rag` + `calendar_intent=True` | — | `calendar` |
+| 3 | gana `data` | `data` | — | `value` |
+| 3 | gana `metodologia` | `rag` | — | `method` |
+| 4 | ninguna cabeza de tipo ≥ τ_tipo, o scores ausentes/inválidos | `fallback` (ambigua / continuación / degradación) | `ambiguous` | `other` |
 
 - **Desempate determinista** en el nivel 3: `calendario > data > metodologia` (a igual score gana la más específica; un score mayor siempre gana a la prioridad).
 - **Umbrales por entorno** (`get_router_thresholds`): `ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`. `τ_scope` es el **gate crítico** — un falso positivo ahí manda una pregunta fuera de alcance al nodo de datos — por eso exige más confianza.
-- **Propiedad de seguridad**: score bajo, ausente o inválido en cualquier nivel **termina** en fallback/scope_block — nunca continúa árbol abajo. Llegar a `data`/`rag` exige ganar las tres decisiones con confianza. Si `routing_tree` no vino en la respuesta del API ⇒ `fallback` con log de error.
+- **Propiedad de seguridad**: score bajo, ausente o inválido en cualquier nivel **termina** en el nodo fallback (con el caso que corresponda) — nunca continúa árbol abajo. Llegar a `data`/`rag` exige ganar las tres decisiones con confianza. Si `routing_tree` no vino en la respuesta del API ⇒ `fallback` caso `ambiguous` con log de error.
 - **`routing_reason`**: cada decisión queda explicada en el state y en logs (`[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=... | reason=scope=0.31<0.70`). Es la herramienta de primera línea para depurar ruteo y, a futuro, calibrar los umbrales con tráfico real.
 
 ### 3.2 Qué regex reemplazó cada rama
@@ -158,7 +162,7 @@ flowchart TD
 | Rama del árbol | Regex/heurística eliminada |
 |---|---|
 | Nivel 1 (macro) → fallback | `RuleGreeting` (saludos por regex) |
-| Nivel 2 (scope) → scope_block | `Rule05_FueraDeAlcance` (blocklist/allowlist textual) |
+| Nivel 2 (scope) → fallback caso `econ_out_of_scope` | `Rule05_FueraDeAlcance` (blocklist/allowlist textual) |
 | Nivel 3 `calendario` | `Rule06_Calendario` (ruteo) **y** `_CALENDAR_KEYWORDS` (inyección del calendario en el RAG, ahora por flag `calendar_intent`) |
 | Nivel 3 `data`/`metodologia` | `resolve_standalone_route` + override "valor desestacionalizado" |
 | Nivel 4 ("other" implícito) | La clase `other` entrenada del modelo viejo |
@@ -175,7 +179,7 @@ Al final, el nodo:
 
 - escribe `intent = {macro_cls (derivado de τ_macro), intent_cls (tabla §3.1), context_cls='standalone', context_mode:=decision}` — mantiene el contrato que consumen memoria e intent store;
 - fusiona en `entities[0]` la entidad del turno previo (`extract_latest_entity_from_history`: indicator, activity, seasonality, region, investment, price, frequency, period) **sin sobreescribir**, y encima aplica los valores de `entities_normalized` del turno actual **con sobreescritura** — la pregunta vigente manda sobre lo heredado;
-- publica en el state: `route_decision`, `routing_reason`, `calendar_intent`, `router_scores` e `intent_info` enriquecido (el nodo RAG lee `calendar_intent` de ahí).
+- publica en el state: `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores` e `intent_info` enriquecido (el nodo RAG lee `calendar_intent` de ahí; el nodo fallback lee `fallback_case`).
 
 La arista condicional del grafo (`_route_from_router`, `agent_graph.py`) solo valida la decisión contra el conjunto `{data, rag, fallback, out_of_scope}`; cualquier valor desconocido cae a `fallback`.
 

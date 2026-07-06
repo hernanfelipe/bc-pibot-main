@@ -26,16 +26,14 @@ flowchart LR
     CL --> RT{"router (árbol)"}
     RT -->|"data"| DT[data]
     RT -->|"rag"| RG[rag]
-    RT -->|"fallback"| FB[fallback]
-    RT -->|"out_of_scope"| SC[scope_block]
+    RT -->|"fallback / out_of_scope"| FB["fallback (3 casos)"]
     DT --> MM[memory]
     RG --> MM
     FB --> MM
-    SC --> MM
     MM --> END((END))
 ```
 
-Los tres primeros nodos (`ingest`, `classify`, `router`) son **deterministas y sin LLM**: preparan contexto, clasifican la pregunta y deciden la ruta. El nodo `router` contiene el **árbol de decisión** sobre los scores de las 5 cabezas del clasificador setfit (macro → scope → tipo; detalle completo en [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md#3-nodo-router-el-árbol-de-decisión)). Los cuatro nodos terminales (`data`, `rag`, `fallback`, `scope_block`) **generan la respuesta** (tres de ellos con LLM en streaming). El nodo `memory` cierra el turno persistiendo todo.
+Los tres primeros nodos (`ingest`, `classify`, `router`) son **deterministas y sin LLM**: preparan contexto, clasifican la pregunta y deciden la ruta. El nodo `router` contiene el **árbol de decisión** sobre los scores de las 5 cabezas del clasificador setfit (macro → scope → tipo; detalle completo en [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md#3-nodo-router-el-árbol-de-decisión)). Los tres nodos terminales (`data`, `rag`, `fallback`) **generan la respuesta**; el `fallback` es un nodo unificado que atiende los tres casos fuera de flujo (`chitchat`, `econ_out_of_scope`, `ambiguous`) según `state["fallback_case"]`. El nodo `memory` cierra el turno persistiendo todo.
 
 La arista condicional se resuelve con `_route_from_router` (`agent_graph.py`):
 
@@ -47,16 +45,18 @@ def _route_from_router(state: AgentState) -> str:
     return decision
 ```
 
-> **Comportamiento real a tener presente:** los saludos y el off-topic no tienen
-> nodo dedicado — la cabeza `macro` del clasificador los detecta (score bajo) y el
-> árbol los rutea al nodo **`fallback`**, que responde con guardrails: saluda e
-> invita a consultar PIB/IMACEC, **sin usar memoria conversacional** y con la
-> salida sanitizada (ver [06 · Nodos LLM](06-nodos-llm.md)). El árbol vive como
-> lógica dentro del nodo `router` (función pura `resolve_tree_route`), no como
-> topología del grafo: los 5 scores llegan juntos de una sola llamada al
-> clasificador, así que niveles intermedios como nodos solo agregarían saltos y
-> checkpoints sin información nueva. La decisión de cada nivel queda auditable en
-> `routing_reason`.
+> **Comportamiento real a tener presente:** las decisiones `fallback` y
+> `out_of_scope` conservan sus strings (logs/memoria) pero **convergen en el
+> mismo nodo fallback unificado**, que diferencia el comportamiento por
+> `state["fallback_case"]`: saluda (`chitchat`), bloquea con guardrail fijo
+> (`econ_out_of_scope`) o pide clarificación (`ambiguous`) — siempre **sin usar
+> memoria conversacional** y con la salida sanitizada (ver
+> [06 · Nodos LLM](06-nodos-llm.md)). El árbol vive como lógica dentro del nodo
+> `router` (función pura `resolve_tree_route`), no como topología del grafo:
+> los 5 scores llegan juntos de una sola llamada al clasificador, así que
+> niveles intermedios como nodos solo agregarían saltos y checkpoints sin
+> información nueva. La decisión de cada nivel queda auditable en
+> `routing_reason` + `fallback_case`.
 
 ---
 
@@ -82,6 +82,7 @@ classDiagram
         router_scores: Dict~str,float~
         routing_reason: str
         calendar_intent: bool
+        fallback_case: str
         output: str
         stream_chunks: List~str~ (canal Topic)
         parsed_point: str
@@ -118,7 +119,7 @@ Campos clave y quién los escribe:
 | `history` | `ingest` | **Snapshot del `AgentState` del turno anterior** cargado desde el checkpoint (ver §5) |
 | `user_turn_id` | `ingest` | Id del turno insertado en `session_turns` (Postgres) |
 | `classification`, `history_text`, `intent_info` | `classify` | `ClassificationResult` tipado (incluye `router_scores` del setfit) + dict serializable |
-| `route_decision`, `routing_reason`, `calendar_intent`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag de calendario + sobre de intents + entidades enriquecidas |
+| `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag de calendario + caso del fallback + sobre de intents + entidades enriquecidas |
 | `output` | nodo terminal y luego `memory` | Texto final (memory le agrega el bloque `##FOLLOWUP_*`) |
 | `parsed_point`, `parsed_range`, `series`, `data_classification` | `data` | Trazabilidad de la consulta de datos (período puntual/rango, serie objetivo, entidades post-reglas) |
 | `stream_chunks` | nodos terminales (vía writer) | Canal de streaming (ver §3) |
@@ -193,8 +194,7 @@ Cada nodo se crea con una **factory** `make_*_node(...)` que recibe sus dependen
 | `make_router_node()` (`router.py`) | — (árbol de decisión puro; umbrales por env `ROUTER_TAU_*`) |
 | `make_data_node(memory_adapter)` (`data.py`) | Memoria (reservado) |
 | `make_rag_node(llm_adapter)` (`llm.py`) | `LLMAdapter` modo `rag` con retriever |
-| `make_fallback_node(llm_adapter)` (`llm.py`) | `LLMAdapter` modo `fallback` — genera sin memoria y con salida sanitizada |
-| `make_scope_block_node(llm_adapter)` (`llm.py`) | `LLMAdapter` (solo para generar la sugerencia) |
+| `make_fallback_node(llm_adapter)` (`llm.py`) | `LLMAdapter` (usa solo su `_chat`) — nodo unificado de 3 casos, genera sin memoria y con salida sanitizada |
 | `make_memory_node(memory_adapter, intent_store)` (`memory.py`) | Memoria + intent store |
 
 `build_graph()` (`agent_graph.py:114-158`) hace el cableado completo: crea los nodos con los backends singleton, agrega aristas fijas y la condicional, y compila con checkpointer:

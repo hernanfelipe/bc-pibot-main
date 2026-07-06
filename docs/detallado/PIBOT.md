@@ -41,12 +41,10 @@ flowchart LR
             IN[ingest] --> CL[classify] --> RT{"router (árbol)"}
             RT -->|data| DT[data]
             RT -->|rag| RG[rag]
-            RT -->|fallback| FB[fallback]
-            RT -->|out_of_scope| SC[scope_block]
+            RT -->|"fallback / out_of_scope"| FB["fallback (3 casos)"]
             DT --> MM[memory]
             RG --> MM
             FB --> MM
-            SC --> MM
         end
     end
     subgraph Servicios
@@ -88,7 +86,7 @@ sequenceDiagram
     C->>C: POST PREDICT_URL → routing_tree (setfit) + interpretation (NER)\nnormalize_entities → ClassificationResult\nregistra en tabla intents
     C->>N: state
     N->>N: árbol con umbrales: macro? → scope? → tipo\n(data | metodologia | calendario)\nbackfill de entidades del turno previo\n→ route_decision + routing_reason
-    N->>D: data | rag | fallback | scope_block
+    N->>D: data | rag | fallback (caso: chitchat/econ_oos/ambiguo)
     alt DATA
         D->>D: reglas CAT01–18 → cuadro del data_store\n→ loop function calling (6 tools) en streaming
     else RAG
@@ -106,8 +104,7 @@ Las cuatro rutas terminales:
 |---|---|---|
 | **data** | gana la cabeza `data` (consulta de cifras) | Function calling sobre un cuadro del data_store; footer Fuente BDE + descarga XLSX |
 | **rag** | gana `metodologia` o `calendario` | Recuperación PGVector + LLM con guardrail de evidencia; con `calendar_intent` inyecta el calendario de publicaciones; footer con fuentes |
-| **fallback** | `macro<τ` (saludos/off-topic) u "other" implícito | LLM sin retriever y **sin memoria** (history=[]); saluda o rechaza + redirige a PIB/IMACEC; salida saneada con blocklist |
-| **scope_block** | `scope<τ` (económica fuera de PIB/IMACEC: IPC, TPM, dólar…) | Guardrail fijo + sugerencia saneada |
+| **fallback** (unificado, 3 casos por `fallback_case`) | `chitchat`: `macro<τ` (saludos/off-topic) · `econ_out_of_scope`: `scope<τ` (IPC, TPM, dólar…) · `ambiguous`: piso de tipo o degradación | **Sin memoria** (invocación directa: solo prompt del caso + pregunta) y salida saneada con blocklist. Saluda + invita / guardrail fijo "Esta IA responde solamente consultas del PIB e IMACEC" + sugerencia / clarificación (dato, metodología o fechas) |
 
 ## Índice de la documentación
 
@@ -118,7 +115,7 @@ Las cuatro rutas terminales:
 | [03 · Reglas de negocio](03-reglas-de-negocio.md) | `ResolvedEntities`, la traza `applied_rules`, el pipeline ordenado de 16 pasos y la ficha completa de cada regla CAT01–CAT18 (trigger → efecto → racional económico) |
 | [04 · Nodo DATA](04-nodo-data.md) | Selección del cuadro en el data_store, el loop de function calling (streaming, 16 iteraciones máx.), las 6 herramientas y sus convenciones anti-error, el `SYSTEM_PROMPT`, las ~20 instrucciones dinámicas, el prefetch determinista de nivel/participación y el contrato de salida (fuente + XLSX) |
 | [05 · Pipeline de datos](05-pipeline-datos.md) | `catalog.json`, cliente API BDE, `ingest_series.py` (fórmulas, agregaciones M→T→A, extrema/rankings), esquema completo del payload, generación en el build de Docker y la capa legacy Redis/BCCh |
-| [06 · Nodos LLM](06-nodos-llm.md) | `LLMAdapter`, factory del retriever (PGVector→FAISS→Chroma), filtros de metadata, guardrail de evidencia, inyección del calendario de publicaciones, footer metodológico, nodo fallback y el diseño de doble barrera del scope_block |
+| [06 · Nodos LLM](06-nodos-llm.md) | `LLMAdapter`, factory del retriever (PGVector→FAISS→Chroma), filtros de metadata, guardrail de evidencia, inyección del calendario de publicaciones, footer metodológico, y el nodo fallback unificado (3 casos) con su diseño de doble barrera |
 | [07 · Memoria y persistencia](07-memoria-y-persistencia.md) | Modelo de datos Postgres (ER), `MemoryAdapter` (turnos/facts/checkpoints con fallbacks), el nodo memory, sugerencias `##FOLLOWUP`, feedback de usuario y retención |
 | [08 · Backend, API y streaming](08-backend-api-streaming.md) | Endpoints FastAPI, el puente hilo+cola→SSE, formato de eventos y el **contrato de marcadores** que interpreta el frontend |
 | [09 · Configuración y despliegue](09-configuracion-despliegue.md) | `config.py` (modo Azure transparente, SSL), inventario de variables de entorno, Docker/K8s/CI, tests, QA automatizado con juez LLM y herramientas de debug |

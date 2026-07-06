@@ -1,13 +1,13 @@
-# 06 · Nodos LLM: RAG, fallback y scope_block
+# 06 · Nodos LLM: RAG y fallback unificado
 
 > Parte de la [documentación detallada de PIBot](README.md).
 > Anterior: [05 · Pipeline de datos](05-pipeline-datos.md) · Siguiente: [07 · Memoria y persistencia](07-memoria-y-persistencia.md)
 
-Tres de los cuatro nodos terminales del grafo generan texto con un LLM "conversacional" (a diferencia del nodo DATA, que usa function calling): **rag** (metodología con recuperación documental), **fallback** (guardrail conversacional: saluda o rechaza + redirige, **sin memoria**) y **scope_block** (bloqueo de temas económicos fuera de PIB/IMACEC). Los tres comparten el `LLMAdapter` de LangChain.
+Dos de los tres nodos terminales del grafo generan texto con un LLM "conversacional" (a diferencia del nodo DATA, que usa function calling): **rag** (metodología con recuperación documental) y **fallback** (nodo unificado de 3 casos: saluda, bloquea temas económicos fuera de alcance con guardrail fijo, o pide clarificación — siempre **sin memoria**). Ambos comparten el `LLMAdapter` de LangChain.
 
 | Archivos que cubre | Rol |
 |---|---|
-| `orchestrator/graph/nodes/llm.py` | Los tres nodos + post-procesado de calendario + footer metodológico + sanitizador compartido |
+| `orchestrator/graph/nodes/llm.py` | Los nodos rag y fallback + post-procesado de calendario + footer metodológico + sanitizador compartido |
 | `orchestrator/llm/llm_adapter.py` | `LLMAdapter`: mensajes, RAG, guardrail, calendario, streaming |
 | `orchestrator/rag/rag_factory.py` | Factory del retriever (PGVector → FAISS → Chroma) |
 | `orchestrator/llm/system_prompt.py` | **Fuente única** de los prompts del sistema (modos rag/fallback) |
@@ -97,23 +97,17 @@ Cuando la cabeza `calendario` del clasificador gana el nivel de tipo del árbol 
 
 Nota de mantenimiento: las entradas del calendario están **hardcodeadas para 2026** — requieren actualización anual (los tests `tests/test_calendar_injection.py` congelan la fecha para validar el filtrado dinámico).
 
-## 5. Nodo `fallback` (endurecido) (`orchestrator/graph/nodes/llm.py`)
+## 5. Nodo `fallback` unificado — 3 casos (`orchestrator/graph/nodes/llm.py`)
 
-`LLMAdapter` en modo `fallback` (sin retriever) con **tres garantías por diseño**:
+Atiende **todos** los casos fuera de flujo del árbol; el comportamiento y el prompt los selecciona `state["fallback_case"]` (lo escribe el router, [02 §3.1](02-clasificacion-y-ruteo.md#31-la-tabla-del-árbol)):
 
-1. **Sin memoria**: el nodo invoca `adapter.stream(question, history=[], intent_info=None)` — la generación no ve la conversación previa ni facts de sesión (y el adapter ignora la historia en modo fallback aunque se la pasen).
-2. **Salida saneada**: la respuesta se buferea completa (nada se emite al stream hasta sanear) y pasa por el **mismo sanitizador de scope_block** (`_sanitize_scope_suggestion`): blocklist de temas prohibidos, exige mención de PIB/IMACEC, sin markdown, truncado a 320 caracteres.
-3. **Respaldo determinístico**: si el LLM falla o la salida no sobrevive el saneo, se emite `FALLBACK_SAFE_TEXT` ("Puedo ayudarte con consultas sobre el PIB y el IMACEC de Chile…").
+| Caso | Trigger | Respuesta |
+|---|---|---|
+| `chitchat` | `macro < τ` (saludos, cortesía, off-topic) | Saludo cordial + invitación a consultar PIB/IMACEC, sin línea dura |
+| `econ_out_of_scope` | `scope < τ` (IPC, TPM, dólar, UF, autoridades) | **Guardrail fijo** `OUT_OF_SCOPE_GUARDRAIL` emitido primero y de forma determinista + sugerencia generada |
+| `ambiguous` | piso de tipo, scores ausentes/inválidos, o caso desconocido (default) | Clarificación: ofrece dato / metodología / fechas de publicación |
 
-Recibe el tráfico de dos ramas del árbol ([02 §3.1](02-clasificacion-y-ruteo.md#31-la-tabla-del-árbol)):
-
-- **`macro < τ`**: saludos, cortesía y off-topic general — el prompt dual responde el saludo e invita a consultar PIB/IMACEC.
-- **"Other" implícito**: ninguna cabeza de tipo superó el piso (preguntas ambiguas, continuaciones) — rechaza + redirige.
-- También es el **default seguro** ante degradaciones (scores ausentes, clasificador caído).
-
-## 6. Nodo `scope_block` (`orchestrator/graph/nodes/llm.py`)
-
-Para preguntas **económicas** fuera de PIB/IMACEC — IPC, TPM, dólar, UF, autoridades — que la cabeza `scope` del árbol bloquea con `scope < τ_scope` ([02 §3](02-clasificacion-y-ruteo.md#3-nodo-router-el-árbol-de-decisión)). Estructura fija de la salida:
+Estructura de salida del caso `econ_out_of_scope` (idéntica al antiguo nodo scope_block, contrato preservado):
 
 ```
 Esta IA responde solamente consultas del PIB e IMACEC.
@@ -121,14 +115,15 @@ Esta IA responde solamente consultas del PIB e IMACEC.
 <sugerencia de una o dos oraciones invitando a consultar PIB/IMACEC>
 ```
 
-1. El **guardrail** (`OUT_OF_SCOPE_GUARDRAIL`) se emite siempre, primero y de forma determinista.
-2. La **sugerencia** se genera con una única invocación LLM sin streaming (`_generate_scope_suggestion`) bajo un system prompt con reglas absolutas (no responder la pregunta, no mencionar temas prohibidos, sin markdown).
-3. **Sanitización defensiva** (`_sanitize_scope_suggestion`, `orchestrator/graph/nodes/llm.py:323-351`): elimina ecos del guardrail, colapsa saltos de línea, **rechaza** la sugerencia si menciona tokens prohibidos (`_OUT_OF_SCOPE_BLOCKLIST_RE`: dólar, euro, tipo de cambio, TPM, IPC, inflación, UF, bitcoin, autoridades…), si no menciona PIB/IMACEC, o si parece markdown; trunca a 320 caracteres.
-4. Si la sugerencia no sobrevive la sanitización → texto fallback determinista (`OUT_OF_SCOPE_FALLBACK_SUGGESTION`).
+Garantías compartidas por los tres casos:
 
-Diseño intencional: el mensaje de bloqueo **nunca** depende del LLM (siempre sale), y la única parte generada pasa por una lista de bloqueo — doble barrera contra fuga de temas.
+1. **Sin memoria (estructural)**: la generación es UNA invocación directa `_chat.invoke([system(caso), human(pregunta)])` (`_generate_fallback_reply`) — no pasa por `_build_messages`, no existe parámetro de historia: es imposible que se filtre conversación previa, facts o contexto RAG.
+2. **Sanitización defensiva** (`_sanitize_scope_suggestion`): elimina ecos del guardrail, colapsa saltos de línea, **rechaza** la respuesta si menciona tokens prohibidos (`_OUT_OF_SCOPE_BLOCKLIST_RE`: dólar, euro, tipo de cambio, TPM, IPC, inflación, UF, bitcoin, autoridades…), si no menciona PIB/IMACEC, o si parece markdown; trunca a 320 caracteres. Se buferea la respuesta completa antes de emitir (ningún chunk sin sanear llega al stream).
+3. **Respaldo determinístico por caso**: `FALLBACK_SAFE_TEXT` (chitchat), `OUT_OF_SCOPE_FALLBACK_SUGGESTION` (econ) o `AMBIGUOUS_SAFE_TEXT` (ambiguo) si el LLM falla o la salida no sobrevive el saneo.
 
-## 7. Piezas legacy en esta capa
+Los prompts por caso viven en `orchestrator/llm/system_prompt.py` (`build_fallback_message(case)`). Diseño intencional: el mensaje de bloqueo del caso económico **nunca** depende del LLM (siempre sale), y toda parte generada pasa por la lista de bloqueo — doble barrera contra fuga de temas. Las decisiones `fallback` y `out_of_scope` del router convergen en este nodo vía el mapa de aristas (los strings se conservan para logs/memoria).
+
+## 6. Piezas legacy en esta capa
 
 - `LLMAdapter.FOLLOW_UP_SUFFIX` y `LangChainLLMAdapter` — compatibilidad hacia atrás.
 

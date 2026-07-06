@@ -3,10 +3,11 @@
 Ejecuta el grafo compilado (ingest → classify → router → terminal → memory)
 con un clasificador stub que devuelve router_scores por pregunta, y verifica:
   - ruta correcta por cada rama del árbol,
-  - routing_reason presente,
-  - fallback NO recibe historia ni intent_info en la generación,
-  - rag con calendario recibe el flag y responde con inyección,
-  - scope_block emite el guardrail.
+  - routing_reason y fallback_case presentes,
+  - el nodo fallback unificado responde según el caso (saludo / guardrail
+    econ fuera de alcance / clarificación) y su generación NUNCA ve la
+    conversación previa (invocación directa: solo prompt del caso + pregunta),
+  - rag con calendario recibe el flag y responde con inyección.
 """
 from __future__ import annotations
 
@@ -80,7 +81,7 @@ class FakeMemory:
 
 
 class RecorderLLM:
-    """Adapter falso: registra invocaciones y responde según el modo."""
+    """Adapter falso del RAG: registra invocaciones y responde por streaming."""
 
     def __init__(self, mode):
         self.mode = mode
@@ -88,17 +89,44 @@ class RecorderLLM:
 
     def stream(self, question, history=None, intent_info=None):
         self.calls.append({"question": question, "history": history, "intent_info": intent_info})
-        if self.mode == "fallback":
-            yield "¡Hola! ¿Te gustaría consultar la variación mensual del IMACEC o la variación trimestral del PIB?"
+        calendar = bool(intent_info and intent_info.get("calendar_intent"))
+        if calendar:
+            yield "El próximo IMACEC se publica el 01-06-2026 (según calendario)."
         else:
-            calendar = bool(intent_info and intent_info.get("calendar_intent"))
-            if calendar:
-                yield "El próximo IMACEC se publica el 01-06-2026 (según calendario)."
-            else:
-                yield "El IMACEC se calcula agregando la actividad de los sectores económicos."
+            yield "El IMACEC se calcula agregando la actividad de los sectores económicos."
 
     def get_last_rag_sources(self):
         return []
+
+
+class _FallbackChat:
+    """Chat falso del nodo fallback unificado: responde según el caso que
+    detecta en el system prompt y registra cada invocación."""
+
+    def __init__(self):
+        self.calls = []
+
+    def invoke(self, msgs):
+        self.calls.append(list(msgs))
+        system_text = str(getattr(msgs[0], "content", msgs[0]))
+        if "AMBIGUO" in system_text:
+            reply = "¿Buscas un dato del PIB o el IMACEC, su metodología o sus fechas de publicación?"
+        elif "FUERA DE ALCANCE" in system_text:
+            reply = "¿Te gustaría consultar la variación trimestral del PIB o la variación mensual del IMACEC?"
+        else:
+            reply = "¡Hola! ¿Te gustaría consultar la variación mensual del IMACEC o la variación trimestral del PIB?"
+
+        class _Out:
+            content = reply
+
+        return _Out()
+
+
+class FallbackLLM:
+    """Adapter falso del nodo fallback: solo expone _chat (contrato real)."""
+
+    def __init__(self):
+        self._chat = _FallbackChat()
 
 
 def stub_make_data_node(memory_adapter):
@@ -122,7 +150,7 @@ class FakeIntentStore:
 
 fake_memory = FakeMemory()
 rag_llm = RecorderLLM("rag")
-fallback_llm = RecorderLLM("fallback")
+fallback_llm = FallbackLLM()
 
 # Ojo: _ensure_backends interpreta None como "no inicializado" y crearía los
 # backends reales (Postgres/Redis). Todos los globals deben ser stubs no-None.
@@ -141,12 +169,12 @@ graph = ag.build_graph()
 # ---------------------------------------------------------------------------
 
 EXPECTED = {
-    "hola": ("fallback", None),
-    "cuál es el ipc de marzo": ("out_of_scope", None),
+    "hola": ("fallback", "¡Hola!"),
+    "cuál es el ipc de marzo": ("out_of_scope", "Esta IA responde solamente"),
     "cuánto creció el pib en 2024": ("data", "[DATA-STUB]"),
     "cómo se calcula el imacec": ("rag", "se calcula"),
     "cuándo se publica el próximo imacec": ("rag", "01-06-2026"),
-    "dame más detalles": ("fallback", None),
+    "dame más detalles": ("fallback", "metodología"),
 }
 
 failures = []
@@ -165,20 +193,24 @@ for question, (expected_route, expected_snippet) in EXPECTED.items():
         failures.append(f"{question!r}: routing_reason vacío")
     print(f"[{status}] {question!r:45s} -> {route:<12s} | reason={reason} | out={output[:80]!r}")
 
-# --- Garantías del fallback: sin memoria en la generación -------------------
-for call in fallback_llm.calls:
-    if call["history"] != []:
-        failures.append(f"fallback recibió historia: {call['history']!r}")
-    if call["intent_info"] is not None:
-        failures.append(f"fallback recibió intent_info: {call['intent_info']!r}")
-print(f"\n[CHECK] fallback invocado {len(fallback_llm.calls)} veces, siempre con history=[] e intent_info=None: "
-      f"{all(c['history'] == [] and c['intent_info'] is None for c in fallback_llm.calls)}")
+# --- Garantías del fallback unificado: sin memoria en la generación ---------
+# Estructural: cada invocación al chat lleva exactamente 2 mensajes
+# (system del caso + pregunta) y jamás contenido de la conversación previa.
+memory_leak = False
+for msgs in fallback_llm._chat.calls:
+    joined = " ".join(str(getattr(m, "content", m)) for m in msgs)
+    if len(msgs) != 2 or "Pedro" in joined:
+        memory_leak = True
+        failures.append(f"fallback filtró memoria o mensajes extra: {len(msgs)} msgs")
+print(f"\n[CHECK] fallback invocado {len(fallback_llm._chat.calls)} veces, siempre 2 mensajes (caso+pregunta), sin memoria: {not memory_leak}")
 
-# --- Garantía scope_block: guardrail fijo -----------------------------------
+# --- Garantía caso econ_out_of_scope: guardrail fijo primero ----------------
 oos_result = graph.invoke({"question": "cuál es el ipc de marzo", "session_id": "e2e-oos2"})
 if not oos_result.get("output", "").startswith(OUT_OF_SCOPE_GUARDRAIL):
-    failures.append(f"scope_block sin guardrail: {oos_result.get('output', '')[:100]!r}")
-print(f"[CHECK] scope_block emite guardrail fijo: {oos_result.get('output', '').startswith(OUT_OF_SCOPE_GUARDRAIL)}")
+    failures.append(f"caso econ_out_of_scope sin guardrail: {oos_result.get('output', '')[:100]!r}")
+print(f"[CHECK] caso econ_out_of_scope emite guardrail fijo: {oos_result.get('output', '').startswith(OUT_OF_SCOPE_GUARDRAIL)}")
+if oos_result.get("fallback_case") != "econ_out_of_scope":
+    failures.append(f"fallback_case inesperado: {oos_result.get('fallback_case')!r}")
 
 # --- Garantía rag: recibió historia (a diferencia del fallback) -------------
 rag_got_history = any(c["history"] for c in rag_llm.calls)
