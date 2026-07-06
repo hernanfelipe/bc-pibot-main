@@ -20,7 +20,6 @@ from .nodes import (
     make_data_node,
     make_fallback_node,
     make_ingest_node,
-    make_intent_node,
     make_memory_node,
     make_rag_node,
     make_router_node,
@@ -66,11 +65,6 @@ def classify_node(state: AgentState) -> AgentState:
         classify_question_with_history,
         build_intent_info,
     )
-    return node_fn(state)
-
-
-def intent_node(state: AgentState) -> AgentState:
-    node_fn = make_intent_node(_MEMORY, _INTENT_STORE)
     return node_fn(state)
 
 
@@ -121,7 +115,6 @@ def build_graph():
         classify_question_with_history,
         build_intent_info,
     )
-    intent = make_intent_node(_MEMORY, _INTENT_STORE)
     router = make_router_node()
     data = make_data_node(_MEMORY)
     rag = make_rag_node(_RAG_LLM)
@@ -131,7 +124,6 @@ def build_graph():
 
     builder.add_node("ingest", ingest)
     builder.add_node("classify", classify)
-    builder.add_node("intent", intent)
     builder.add_node("router", router)
     builder.add_node("data", data)
     builder.add_node("rag", rag)
@@ -141,8 +133,7 @@ def build_graph():
 
     builder.add_edge(START, "ingest")
     builder.add_edge("ingest", "classify")
-    builder.add_edge("classify", "intent")
-    builder.add_edge("intent", "router")
+    builder.add_edge("classify", "router")
     builder.add_conditional_edges(
         "router",
         _route_from_router,

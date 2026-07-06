@@ -1,0 +1,193 @@
+"""Verificación end-to-end del grafo con router de árbol (backends stub).
+
+Ejecuta el grafo compilado (ingest → classify → router → terminal → memory)
+con un clasificador stub que devuelve router_scores por pregunta, y verifica:
+  - ruta correcta por cada rama del árbol,
+  - routing_reason presente,
+  - fallback NO recibe historia ni intent_info en la generación,
+  - rag con calendario recibe el flag y responde con inyección,
+  - scope_block emite el guardrail.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("PREDICT_URL", "http://stub.invalid/predict")
+os.environ.setdefault("OPENAI_API_KEY", "sk-stub")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from orchestrator.classifier.classifier_agent import ClassificationResult, build_intent_info
+import orchestrator.graph.agent_graph as ag
+from orchestrator.graph.nodes.llm import FALLBACK_SAFE_TEXT, OUT_OF_SCOPE_GUARDRAIL
+
+# ---------------------------------------------------------------------------
+# Stubs
+# ---------------------------------------------------------------------------
+
+SCORES = {
+    "hola": dict(macro=0.04, scope=0.02, data=0.01, metodologia=0.01, calendario=0.01),
+    "cuál es el ipc de marzo": dict(macro=0.97, scope=0.06, data=0.88, metodologia=0.05, calendario=0.02),
+    "cuánto creció el pib en 2024": dict(macro=0.98, scope=0.96, data=0.95, metodologia=0.04, calendario=0.01),
+    "cómo se calcula el imacec": dict(macro=0.97, scope=0.94, data=0.08, metodologia=0.91, calendario=0.03),
+    "cuándo se publica el próximo imacec": dict(macro=0.96, scope=0.92, data=0.30, metodologia=0.42, calendario=0.93),
+    "dame más detalles": dict(macro=0.72, scope=0.75, data=0.31, metodologia=0.28, calendario=0.05),
+}
+
+
+def stub_classify(question, history):
+    scores = SCORES.get(question.strip().lower())
+    return (
+        ClassificationResult(
+            intent=None,
+            confidence=0.0,
+            normalized={"indicator": "pib"} if "pib" in question.lower() else {},
+            router_scores=scores,
+        ),
+        "",
+    )
+
+
+class FakeMemory:
+    saver = None
+
+    def __init__(self):
+        self.assistant_turns = []
+
+    def on_user_turn(self, session_id, question):
+        return 1
+
+    def get_window_for_llm(self, session_id):
+        # Memoria conversacional con datos personales: NO debe llegar al fallback.
+        return [
+            {"role": "user", "content": "me llamo Pedro y estudio economía"},
+            {"role": "assistant", "content": "Hola Pedro"},
+        ]
+
+    def load_checkpoint(self, session_id):
+        return None
+
+    def save_checkpoint(self, session_id, payload, metadata=None):
+        pass
+
+    def on_assistant_turn(self, session_id, output, metadata=None):
+        self.assistant_turns.append(output)
+
+    def set_facts(self, session_id, facts):
+        pass
+
+
+class RecorderLLM:
+    """Adapter falso: registra invocaciones y responde según el modo."""
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.calls = []
+
+    def stream(self, question, history=None, intent_info=None):
+        self.calls.append({"question": question, "history": history, "intent_info": intent_info})
+        if self.mode == "fallback":
+            yield "¡Hola! ¿Te gustaría consultar la variación mensual del IMACEC o la variación trimestral del PIB?"
+        else:
+            calendar = bool(intent_info and intent_info.get("calendar_intent"))
+            if calendar:
+                yield "El próximo IMACEC se publica el 01-06-2026 (según calendario)."
+            else:
+                yield "El IMACEC se calcula agregando la actividad de los sectores económicos."
+
+    def get_last_rag_sources(self):
+        return []
+
+
+def stub_make_data_node(memory_adapter):
+    def data_node(state, *, writer=None):
+        return {"output": f"[DATA-STUB] serie resuelta para: {state.get('question')}"}
+
+    return data_node
+
+
+# ---------------------------------------------------------------------------
+# Build graph con stubs
+# ---------------------------------------------------------------------------
+
+class FakeIntentStore:
+    def record(self, *args, **kwargs):
+        pass
+
+    def history(self, session_id, k=10):
+        return []
+
+
+fake_memory = FakeMemory()
+rag_llm = RecorderLLM("rag")
+fallback_llm = RecorderLLM("fallback")
+
+# Ojo: _ensure_backends interpreta None como "no inicializado" y crearía los
+# backends reales (Postgres/Redis). Todos los globals deben ser stubs no-None.
+ag._MEMORY = fake_memory
+ag._RETRIEVER = object()
+ag._RAG_LLM = rag_llm
+ag._FALLBACK_LLM = fallback_llm
+ag._INTENT_STORE = FakeIntentStore()
+ag.classify_question_with_history = stub_classify
+ag.make_data_node = stub_make_data_node
+
+graph = ag.build_graph()
+
+# ---------------------------------------------------------------------------
+# Casos canónicos
+# ---------------------------------------------------------------------------
+
+EXPECTED = {
+    "hola": ("fallback", None),
+    "cuál es el ipc de marzo": ("out_of_scope", None),
+    "cuánto creció el pib en 2024": ("data", "[DATA-STUB]"),
+    "cómo se calcula el imacec": ("rag", "se calcula"),
+    "cuándo se publica el próximo imacec": ("rag", "01-06-2026"),
+    "dame más detalles": ("fallback", None),
+}
+
+failures = []
+for question, (expected_route, expected_snippet) in EXPECTED.items():
+    result = graph.invoke({"question": question, "session_id": f"e2e-{abs(hash(question)) % 1000}"})
+    route = result.get("route_decision")
+    reason = result.get("routing_reason")
+    output = result.get("output", "")
+    status = "OK " if route == expected_route else "FAIL"
+    if route != expected_route:
+        failures.append(f"{question!r}: ruta={route} esperada={expected_route}")
+    if expected_snippet and expected_snippet not in output:
+        failures.append(f"{question!r}: falta {expected_snippet!r} en output: {output[:120]!r}")
+        status = "FAIL"
+    if not reason:
+        failures.append(f"{question!r}: routing_reason vacío")
+    print(f"[{status}] {question!r:45s} -> {route:<12s} | reason={reason} | out={output[:80]!r}")
+
+# --- Garantías del fallback: sin memoria en la generación -------------------
+for call in fallback_llm.calls:
+    if call["history"] != []:
+        failures.append(f"fallback recibió historia: {call['history']!r}")
+    if call["intent_info"] is not None:
+        failures.append(f"fallback recibió intent_info: {call['intent_info']!r}")
+print(f"\n[CHECK] fallback invocado {len(fallback_llm.calls)} veces, siempre con history=[] e intent_info=None: "
+      f"{all(c['history'] == [] and c['intent_info'] is None for c in fallback_llm.calls)}")
+
+# --- Garantía scope_block: guardrail fijo -----------------------------------
+oos_result = graph.invoke({"question": "cuál es el ipc de marzo", "session_id": "e2e-oos2"})
+if not oos_result.get("output", "").startswith(OUT_OF_SCOPE_GUARDRAIL):
+    failures.append(f"scope_block sin guardrail: {oos_result.get('output', '')[:100]!r}")
+print(f"[CHECK] scope_block emite guardrail fijo: {oos_result.get('output', '').startswith(OUT_OF_SCOPE_GUARDRAIL)}")
+
+# --- Garantía rag: recibió historia (a diferencia del fallback) -------------
+rag_got_history = any(c["history"] for c in rag_llm.calls)
+print(f"[CHECK] rag SÍ recibe historia conversacional: {rag_got_history}")
+
+print()
+if failures:
+    print("FALLAS:")
+    for f in failures:
+        print(" -", f)
+    sys.exit(1)
+print("E2E OK: las 6 ramas del árbol rutean y responden como se espera.")

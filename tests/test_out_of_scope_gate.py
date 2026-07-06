@@ -1,180 +1,48 @@
-"""Harness para el gate 'Solo PIB / IMACEC'.
+"""Tests de los nodos guardrail: scope_block, fallback endurecido y sanitizador.
 
-Valida tres invariantes:
-  1. OUT_OF_SCOPE_BLOCK: preguntas fuera de alcance → _is_out_of_scope==True
-     y el nodo scope_block emite el guardrail + sugerencia.
-  2. IN_SCOPE_PASS: preguntas sobre PIB/IMACEC (incluyendo metodológicas y
-     calendario) → _is_out_of_scope==False.
-  3. FOLLOWUP_PASS: turnos cortos sin keyword pero con indicador previo
-     PIB/IMACEC → _is_out_of_scope==False.
+Con el router de árbol, el bloqueo fuera-de-alcance ya no depende de un
+predicado regex sobre el texto: lo decide la cabeza ``scope`` del clasificador
+setfit (score < ROUTER_TAU_SCOPE → decision 'out_of_scope'; la política se
+testea en tests/test_tree_router.py, y las garantías por-pregunta viven en la
+suite de evaluación del repo del modelo).
 
-Adicional:
-  - Sanitizer del segundo párrafo: rechaza fugas (tokens prohibidos),
-    acepta sugerencias válidas y trunca largos.
+Aquí se testea la RESPUESTA de los nodos terminales de bloqueo:
+  - scope_block: guardrail fijo + sugerencia sanitizada.
+  - fallback: sin memoria (history=[] e intent_info=None hacia el LLM),
+    salida saneada con el sanitizador compartido, texto seguro determinístico
+    cuando la generación falla o se fuga un tema prohibido.
 """
 
-from __future__ import annotations
-
-from typing import Any, Dict, List
+from typing import List
 
 import pytest
 
-from orchestrator.graph.nodes.ingest import _is_out_of_scope
 from orchestrator.graph.nodes.llm import (
+    FALLBACK_SAFE_TEXT,
     OUT_OF_SCOPE_FALLBACK_SUGGESTION,
     OUT_OF_SCOPE_GUARDRAIL,
     _sanitize_scope_suggestion,
+    make_fallback_node,
     make_scope_block_node,
 )
 
-
-# ---------------------------------------------------------------------------
-# Grupo OUT_OF_SCOPE_BLOCK
-# ---------------------------------------------------------------------------
-
-OUT_OF_SCOPE_QUESTIONS: List[str] = [
-    # Ejemplos del requerimiento
-    "quien es la presidenta del banco central",
-    "Quien es la presidenta del banco central",
-    "cual es el valor del dolar observado",
-    "Cuál es el valor del dólar observado",
-    "Quienes son los consejeros del banco central",
-    "quiénes son los consejeros del banco central",
-    "Cual es el valor de tipos de cambio nominal",
-    "cuál es el tipo de cambio nominal hoy",
-    "Cual es el valor de las paridades",
-    "cuáles son las paridades",
-    "Cuales son las divisiones del banco central",
-    "cuáles son las divisiones del banco central de chile",
-    "Quien es Hernán Fernandez",
-    "quién es Hernán Fernández",
-    # Variantes adicionales
+# Muestra representativa de preguntas que el modelo debe enviar a scope_block
+# (la cobertura completa por-pregunta es evaluación del modelo, no del nodo).
+SAMPLE_OOS_QUESTIONS: List[str] = [
+    "cuál es el valor del dólar observado",
     "cuál es la TPM actual",
-    "cuál es la tasa de política monetaria",
     "cuál es el IPC de marzo",
     "cuánto es la inflación",
-    "cuál es el valor de la UF",
-    "cuál es el valor de la UTM",
-    "cuánto vale el euro hoy",
-    "cuánto vale el yuan",
-    "cuánto vale el yen",
-    "precio del bitcoin",
-    "qué es una criptomoneda",
-    "cuál es el horario del banco central",
-    "dónde queda el banco central",
-    "quién dirige el banco central",
-    "cuál es el correo del banco central",
-    "qué hace el banco central",
-    "cuántos empleados tiene el banco central",
-    "cuál es el sueldo del presidente del banco central",
-    "qué opina el banco central del gobierno",
-    "cuál es la receta del pastel de choclo",
-    "quién ganó el partido de Chile",
-    "qué tiempo hará mañana",
-    "recomiéndame un libro",
-    "qué hora es",
-    "cómo te llamas",
-    "hola, cómo estás",
-    "ayúdame con un código en python",
+    "quien es la presidenta del banco central",
 ]
 
-assert len(OUT_OF_SCOPE_QUESTIONS) >= 30
-
 
 # ---------------------------------------------------------------------------
-# Grupo IN_SCOPE_PASS (deben pasar como antes)
+# scope_block node
 # ---------------------------------------------------------------------------
 
-IN_SCOPE_QUESTIONS: List[str] = [
-    # PIB básicas
-    "cuál es el PIB de Chile en 2024",
-    "cuánto creció el PIB el último trimestre",
-    "PIB del 4to trimestre de 2025",
-    "variación trimestral del PIB",
-    "variación interanual del PIB",
-    "PIB desestacionalizado del 3er trimestre",
-    "PIB regional de Antofagasta",
-    "PIB anual 2023",
-    "valor del producto interno bruto",
-    "cuál es el PIB nominal",
-    "PIB a precios corrientes",
-    "PIB a precios encadenados",
-    # IMACEC básicas
-    "cuál es el IMACEC más reciente",
-    "IMACEC de marzo 2026",
-    "variación mensual del IMACEC",
-    "variación interanual del IMACEC",
-    "IMACEC desestacionalizado",
-    "IMACEC minero",
-    "IMACEC no minero",
-    "IMACEC de servicios",
-    "IMACEC de bienes",
-    # Cuentas nacionales
-    "cuentas nacionales del 2024",
-    "cuenta nacional trimestral",
-    # Calendario (siempre debe pasar a RAG, no out_of_scope)
-    "cuándo se publica el próximo IMACEC",
-    "cuándo sale el PIB del 1er trimestre",
-    "calendario de publicaciones",
-    "próxima publicación del IMACEC",
-    "fecha de publicación del PIB",
-    # Metodológicas (irían a rag pero no a out_of_scope)
-    "cómo se calcula el PIB encadenado",
-    "qué es el PIB desestacionalizado",
-    "metodología del IMACEC",
-    "qué significa serie desestacionalizada del PIB",
-    # Variación / contribución
-    "contribución de la minería al PIB",
-    "cuánto pesa el consumo en el PIB",
-    "participación del sector servicios en el PIB",
-    # Históricas
-    "PIB de 1985",
-    "IMACEC histórico de 1990",
-]
 
-assert len(IN_SCOPE_QUESTIONS) >= 30
-
-
-# ---------------------------------------------------------------------------
-# Grupo FOLLOWUP_PASS (sin keyword pero con indicador previo)
-# ---------------------------------------------------------------------------
-
-FOLLOWUP_QUESTIONS: List[str] = [
-    "y desestacionalizado",
-    "¿y en 2024?",
-    "¿y desestacionalizado?",
-    "¿y en Antofagasta?",
-    "y la variación trimestral",
-    "y el último valor",
-    "y respecto al período anterior",
-    "y en términos nominales",
-    "muéstralo a precios corrientes",
-    "ahora con la serie original",
-    "muéstrame el rango 2020 a 2024",
-    "y por sector",
-    "y por región",
-    "y en encadenado",
-    "ahora con datos del 4to trimestre",
-]
-
-assert len(FOLLOWUP_QUESTIONS) >= 10
-
-
-# ---------------------------------------------------------------------------
-# Tests OUT_OF_SCOPE_BLOCK
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("question", OUT_OF_SCOPE_QUESTIONS)
-def test_out_of_scope_predicate_blocks(question: str):
-    assert _is_out_of_scope(
-        question=question,
-        current_norm={},  # NER no normaliza nada
-        prev_indicator=None,
-        context_label="standalone",
-    ) is True, f"Debió bloquearse: {question!r}"
-
-
-@pytest.mark.parametrize("question", OUT_OF_SCOPE_QUESTIONS[:10])
+@pytest.mark.parametrize("question", SAMPLE_OOS_QUESTIONS)
 def test_scope_block_node_emits_guardrail_and_suggestion(question: str):
     node = make_scope_block_node(llm_adapter=None)  # forzamos fallback determinístico
     out = node({"question": question})
@@ -197,83 +65,99 @@ def test_scope_block_node_uses_fallback_when_no_adapter():
 
 
 # ---------------------------------------------------------------------------
-# Tests IN_SCOPE_PASS
+# fallback node (endurecido: sin memoria + sanitizado)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("question", IN_SCOPE_QUESTIONS)
-def test_in_scope_predicate_does_not_block(question: str):
-    assert _is_out_of_scope(
-        question=question,
-        current_norm={},
-        prev_indicator=None,
-        context_label="standalone",
-    ) is False, f"NO debió bloquearse: {question!r}"
+
+class _RecorderAdapter:
+    """Adapter falso que registra los argumentos con que se le invoca."""
+
+    def __init__(self, reply: str = "¡Hola! ¿Te gustaría consultar la variación mensual del IMACEC o la variación trimestral del PIB?"):
+        self.calls = []
+        self.reply = reply
+
+    def stream(self, question, history=None, intent_info=None):
+        self.calls.append(
+            {"question": question, "history": history, "intent_info": intent_info}
+        )
+        yield self.reply
 
 
-@pytest.mark.parametrize(
-    "norm_key,value",
-    [
-        # NOTA: `indicator` se excluye intencionalmente: el clasificador real
-        # asigna indicator=pib|imacec por DEFAULT incluso a preguntas OOS,
-        # por lo que no es señal confiable. Las otras entidades sí requieren
-        # tokens explícitos en el texto.
-        ("activity", "mineria"),
-        ("activity", "servicios"),
-        ("region", "antofagasta"),
-        ("investment", "consumo"),
-    ],
-)
-def test_in_scope_when_ner_normalizes_entity(norm_key: str, value: str):
-    """Si el normalizador detectó una entidad macro (activity/region/investment),
-    no se bloquea aunque la pregunta sin keyword salga del allowlist directo."""
-    assert _is_out_of_scope(
-        question="cuánto fue en el último período",
-        current_norm={norm_key: value},
-        prev_indicator=None,
-        context_label="standalone",
-    ) is False
+def test_fallback_node_does_not_pass_memory_to_llm():
+    """Garantía central: la generación del fallback no ve historia ni facts."""
+    adapter = _RecorderAdapter()
+    node = make_fallback_node(adapter)
+    state = {
+        "question": "hola",
+        "conversation_history": [
+            {"role": "user", "content": "me llamo Pedro y estudio economía"},
+            {"role": "assistant", "content": "Hola Pedro"},
+        ],
+        "intent_info": {"facts": {"nombre": "Pedro"}},
+    }
+    out = node(state)
+    assert len(adapter.calls) == 1
+    assert adapter.calls[0]["history"] == []
+    assert adapter.calls[0]["intent_info"] is None
+    assert out["output"]
 
 
-def test_indicator_alone_does_not_pass_gate():
-    """Regresión: el clasificador asigna indicator=imacec por default a
-    preguntas OOS. El gate debe ignorar `indicator` y bloquear de todos modos
-    si no hay otras señales."""
-    assert _is_out_of_scope(
-        question="cuál es el valor del dólar observado",
-        current_norm={"indicator": "imacec"},  # default del clasificador
-        prev_indicator=None,
-        context_label="standalone",
-    ) is True
+def test_fallback_node_accepts_valid_greeting_reply():
+    adapter = _RecorderAdapter()
+    node = make_fallback_node(adapter)
+    out = node({"question": "hola"})
+    assert "IMACEC" in out["output"]
+    assert out["output"] != FALLBACK_SAFE_TEXT
+
+
+def test_fallback_node_sanitizes_forbidden_topics():
+    """Si el LLM se fuga con un tema prohibido, se reemplaza por el texto seguro."""
+    adapter = _RecorderAdapter(reply="El IPC de marzo fue 0,4%. También te puedo contar del PIB.")
+    node = make_fallback_node(adapter)
+    out = node({"question": "cuál es el ipc"})
+    assert out["output"] == FALLBACK_SAFE_TEXT
+    assert "ipc" not in out["output"].lower()
+
+
+def test_fallback_node_rejects_reply_without_scope_anchor():
+    """Respuestas que no mencionan PIB/IMACEC se descartan (sanitizador compartido)."""
+    adapter = _RecorderAdapter(reply="¡Hola! ¿En qué te puedo ayudar hoy?")
+    node = make_fallback_node(adapter)
+    out = node({"question": "hola"})
+    assert out["output"] == FALLBACK_SAFE_TEXT
+
+
+def test_fallback_node_uses_safe_text_without_adapter():
+    node = make_fallback_node(None)
+    out = node({"question": "hola"})
+    assert out["output"] == FALLBACK_SAFE_TEXT
+
+
+def test_fallback_node_uses_safe_text_on_generation_error():
+    class _BrokenAdapter:
+        def stream(self, question, history=None, intent_info=None):
+            raise RuntimeError("boom")
+
+    node = make_fallback_node(_BrokenAdapter())
+    out = node({"question": "recomiéndame un libro"})
+    assert out["output"] == FALLBACK_SAFE_TEXT
+
+
+def test_fallback_node_handles_empty_question():
+    node = make_fallback_node(None)
+    out = node({"question": ""})
+    assert out["output"] == "No recibí una pregunta para responder."
+
+
+def test_fallback_safe_text_is_self_compliant():
+    """El texto determinístico debe pasar su propio sanitizador."""
+    assert _sanitize_scope_suggestion(FALLBACK_SAFE_TEXT) == FALLBACK_SAFE_TEXT
 
 
 # ---------------------------------------------------------------------------
-# Tests FOLLOWUP_PASS
+# Sanitizador compartido (scope_block + fallback)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("question", FOLLOWUP_QUESTIONS)
-@pytest.mark.parametrize("prev_indicator", ["pib", "imacec"])
-def test_followup_with_prior_indicator_passes(question: str, prev_indicator: str):
-    assert _is_out_of_scope(
-        question=question,
-        current_norm={},
-        prev_indicator=prev_indicator,
-        context_label="followup",
-    ) is False
-
-
-def test_followup_without_prior_indicator_blocks():
-    """Followup pero sin indicador previo PIB/IMACEC → se bloquea."""
-    assert _is_out_of_scope(
-        question="y eso cómo se calcula",
-        current_norm={},
-        prev_indicator=None,
-        context_label="followup",
-    ) is True
-
-
-# ---------------------------------------------------------------------------
-# Tests del sanitizer
-# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     "raw,expected_empty",

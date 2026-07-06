@@ -29,9 +29,8 @@ except Exception:
     AIMessage = None
     LANGCHAIN_AVAILABLE = False
 
-# Tipos y prompts inline
-from typing import Literal
-GuardrailMode = Literal["rag", "fallback"]
+# Prompt del sistema: fuente única en orchestrator/llm/system_prompt.py
+from .system_prompt import GuardrailMode, build_system_message
 
 
 def _chunk_logs_enabled() -> bool:
@@ -58,17 +57,6 @@ def _safe_no_evidence_reply() -> str:
         "Si quieres, puedo intentar con otra formulación de la pregunta o con más contexto específico."
     )
 
-
-_CALENDAR_KEYWORDS = re.compile(
-    r"\bcalendario\b|"
-    r"cu[aá]ndo\s+se\s+publica|"
-    r"cu[aá]ndo\s+sale|"
-    r"cu[aá]ndo\s+publican|"
-    r"pr[oó]xim[oa]\s+publicaci[oó]n|"
-    r"fecha.*publicaci[oó]n|"
-    r"pr[oó]xim[oa]\s+(imacec|pib|cuentas\s+nacionales)",
-    re.IGNORECASE,
-)
 
 CALENDAR_URL = (
     "https://www.bcentral.cl/calendario-estadistico?"
@@ -136,34 +124,15 @@ def _build_calendar_text() -> str:
     return "".join(lines)
 
 
-def _is_calendar_question(question: str) -> bool:
-    """Detect if the user is asking about publication dates / calendar."""
-    return bool(_CALENDAR_KEYWORDS.search(question))
+def _calendar_intent_enabled(intent_info: Optional[Dict[str, Any]]) -> bool:
+    """True si el router de árbol marcó la pregunta como intención de calendario.
 
-
-def _build_system_prompt(mode: GuardrailMode = "rag") -> str:
-    """Construye el prompt del sistema basado en el modo."""
-    base = """Eres el asistente económico del Banco Central de Chile (PIBot).
-Respondes SIEMPRE en español.
-
-Ayudas con consultas sobre indicadores económicos chilenos (IMACEC, PIB).
-- Responde de forma clara y concisa
-- Usa los datos proporcionados cuando estén disponibles
-- Si no tienes información, indícalo claramente
-- No inventes datos numéricos
-- No afirmes hechos que no estén explícitamente en el contexto recuperado
-- Si no hay evidencia suficiente, declara incertidumbre en vez de completar vacíos"""
-    
-    if mode == "rag":
-        return base + (
-            "\n\nMODO RAG: Usa el contexto de documentos recuperados para responder consultas metodológicas."
-            "\nPROHIBICIONES ABSOLUTAS EN RESPUESTAS METODOLÓGICAS:"
-            "\n- NO incluyas frases de ofrecimiento o invitación como: 'Si quieres te lo explico con un ejemplo',"
-            " '¿Te gustaría que profundice?', 'Puedo explicarlo de otra forma', '¿Quieres más detalles?',"
-            " 'Si deseas más información', 'También te lo puedo explicar', o variantes similares."
-            "\n- Responde directamente con la información disponible. No ofrezcas ampliar ni reformular."
-        )
-    return base + "\n\nMODO FALLBACK: Responde basándote en tu conocimiento general sobre economía chilena."
+    Reemplaza al antiguo regex ``_CALENDAR_KEYWORDS``: la señal ahora viene de
+    la cabeza ``calendario`` del clasificador (propagada vía ``intent_info``).
+    """
+    if not isinstance(intent_info, dict):
+        return False
+    return bool(intent_info.get("calendar_intent"))
 
 
 def _first_entity_value(entity: Any) -> str:
@@ -285,7 +254,7 @@ class LLMAdapter:
         self._rag_context_sufficient = True
         self._rag_context_chars = 0
         self._rag_docs_count = 0
-        system_content = _build_system_prompt(mode=self.mode)
+        system_content = build_system_message(mode=self.mode)
         if intent_info:
             try:
                 intent = intent_info.get("intent")
@@ -307,8 +276,8 @@ class LLMAdapter:
                 system_content += f" Datos conocidos del usuario: {facts_text}."
             except Exception:
                 pass
-        # Inject publication calendar when the question is about dates
-        if _is_calendar_question(question):
+        # Inyecta el calendario cuando la cabeza `calendario` del router lo marcó
+        if _calendar_intent_enabled(intent_info):
             system_content += _build_calendar_text()
         # Knowledge base (RAG) context
         if self._retriever:
@@ -393,7 +362,11 @@ class LLMAdapter:
                 self._rag_context_sufficient = False
                 logger.debug("Failed to fetch RAG context: %s", exc)
 
-        if history:
+        # El modo fallback NO usa memoria conversacional: el nodo ya invoca con
+        # history=[], y este gate es el cinturón de seguridad por si algún
+        # llamador futuro le pasa historia igual.
+        use_history = bool(history) and self.mode != "fallback"
+        if use_history:
             try:
                 ctx = "\n".join(f"{h.get('role')}: {h.get('content')}" for h in history[-8:])
                 system_content += (
@@ -406,19 +379,19 @@ class LLMAdapter:
             return []
         system = SystemMessage(content=system_content)
         msgs: List[Any] = [system]
-        if history:
+        if use_history:
             try:
                 context_text = "\n".join(f"{h.get('role')}: {h.get('content')}" for h in history[-8:])
                 msgs.append(SystemMessage(content=f"Contexto reciente (usa esta información para responder preguntas personales del usuario):\n{context_text}"))
             except Exception:
                 pass
-        for h in history:
-            role = h.get("role")
-            content = h.get("content", "")
-            if role == "user":
-                msgs.append(HumanMessage(content=content))
-            else:
-                msgs.append(AIMessage(content=content))
+            for h in history:
+                role = h.get("role")
+                content = h.get("content", "")
+                if role == "user":
+                    msgs.append(HumanMessage(content=content))
+                else:
+                    msgs.append(AIMessage(content=content))
         msgs.append(HumanMessage(content=question))
         return msgs
 

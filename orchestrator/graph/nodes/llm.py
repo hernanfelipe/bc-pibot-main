@@ -18,7 +18,6 @@ from ...llm.llm_adapter import (
     CALENDAR_URL,
     CALENDAR_LINK_MD,
     CALENDAR_LINK_LABEL,
-    _CALENDAR_KEYWORDS,
 )
 
 logger = logging.getLogger(__name__)
@@ -114,7 +113,7 @@ def _has_existing_methodology_footer(output: str, footer: str) -> bool:
     return False
 
 
-def _build_methodology_footer(adapter, question: str = "", max_sources: int = 2) -> str:
+def _build_methodology_footer(adapter, calendar_intent: bool = False, max_sources: int = 2) -> str:
     if adapter is None or not hasattr(adapter, "get_last_rag_sources"):
         sources: List = []
     else:
@@ -125,11 +124,11 @@ def _build_methodology_footer(adapter, question: str = "", max_sources: int = 2)
     if not isinstance(sources, list):
         sources = []
 
-    # If the user asked about the calendar, the canonical calendar reference
+    # If the router flagged calendar intent, the canonical calendar reference
     # must ALWAYS be the first entry in the footer. We strip any retrieved
     # duplicate (regardless of position) and prepend the canonical one, so it
     # is never truncated by `max_sources`.
-    if question and _CALENDAR_KEYWORDS.search(question):
+    if calendar_intent:
         sources = [
             s for s in sources
             if not (
@@ -208,6 +207,15 @@ def _run_llm(
     return {"output": "".join(collected)}
 
 
+def _calendar_intent_from_state(state: AgentState) -> bool:
+    if state.get("calendar_intent"):
+        return True
+    intent_info = state.get("intent_info")
+    if isinstance(intent_info, dict) and intent_info.get("calendar_intent"):
+        return True
+    return False
+
+
 def make_rag_node(llm_adapter):
     def rag_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
         intent_payload = state.get("intent")
@@ -218,10 +226,12 @@ def make_rag_node(llm_adapter):
         question = state.get("question", "")
         history = state.get("conversation_history", [])
         session_id = state.get("session_id", "")
+        calendar_intent = _calendar_intent_from_state(state)
 
         logger.info(
-            "[RAG_NODE] Iniciando | intent=%s | question=%s | history_len=%d | session=%s",
+            "[RAG_NODE] Iniciando | intent=%s | calendar=%s | question=%s | history_len=%d | session=%s",
             intent,
+            calendar_intent,
             question[:100] if question else "(vacío)",
             len(history),
             session_id[:12] if session_id else "(vacío)",
@@ -233,7 +243,7 @@ def make_rag_node(llm_adapter):
         current_output = _strip_calendar_from_body(current_output)
         current_output = _dedup_calendar_refs(current_output)
         result["output"] = current_output
-        footer = _build_methodology_footer(llm_adapter, question=question, max_sources=2)
+        footer = _build_methodology_footer(llm_adapter, calendar_intent=calendar_intent, max_sources=2)
         if footer and not _is_generation_error_output(current_output) and not _has_existing_methodology_footer(current_output, footer):
             result["output"] = f"{current_output}{footer}"
             _emit_stream_chunk(footer, writer)
@@ -247,14 +257,60 @@ def make_rag_node(llm_adapter):
     return rag_node
 
 
+# Texto determinístico de respaldo del fallback: se usa cuando el LLM no está
+# disponible, falla, o su salida no pasa el sanitizador compartido.
+FALLBACK_SAFE_TEXT = (
+    "Puedo ayudarte con consultas sobre el PIB y el IMACEC de Chile. Por "
+    "ejemplo, puedes preguntarme por la variación mensual del IMACEC o la "
+    "variación trimestral del PIB."
+)
+
+
 def make_fallback_node(llm_adapter):
+    """Nodo fallback endurecido (ramas macro<τ y 'other implícito' del árbol).
+
+    Garantías:
+      - NO usa memoria: invoca al LLM con history=[] e intent_info=None, de
+        modo que la generación no ve la conversación previa ni facts.
+      - Salida saneada con el mismo sanitizador de scope_block (blocklist de
+        temas prohibidos, sin markdown, truncado defensivo); si la salida no
+        pasa, se emite FALLBACK_SAFE_TEXT determinístico.
+      - Se buferea la generación completa antes de emitir, para que ningún
+        chunk prohibido se filtre al stream.
+    """
+
     def fallback_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-        result = _run_llm(state, llm_adapter, writer=writer)
-        current_output = _ensure_text(result.get("output"))
-        current_output = _strip_calendar_from_body(current_output)
-        current_output = _fix_calendar_url(current_output)
-        result["output"] = _dedup_calendar_refs(current_output)
-        return result
+        question = state.get("question", "")
+        if not question:
+            text = "No recibí una pregunta para responder."
+            _emit_stream_chunk(text, writer)
+            return {"output": text}
+
+        raw = ""
+        if llm_adapter is not None:
+            try:
+                raw = "".join(
+                    _ensure_text(chunk)
+                    for chunk in llm_adapter.stream(question, history=[], intent_info=None)
+                )
+            except Exception:
+                logger.exception("[FALLBACK_NODE] Generation failed; using safe text")
+                raw = ""
+
+        if _is_generation_error_output(raw):
+            raw = ""
+
+        output = _sanitize_scope_suggestion(raw)
+        if not output:
+            output = FALLBACK_SAFE_TEXT
+
+        _emit_stream_chunk(output, writer)
+        logger.info(
+            "[FALLBACK_NODE] Completado | output_len=%d | sanitized=%s",
+            len(output),
+            output == FALLBACK_SAFE_TEXT,
+        )
+        return {"output": output}
 
     return fallback_node
 
@@ -418,4 +474,5 @@ __all__ = [
     "make_scope_block_node",
     "OUT_OF_SCOPE_GUARDRAIL",
     "OUT_OF_SCOPE_FALLBACK_SUGGESTION",
+    "FALLBACK_SAFE_TEXT",
 ]

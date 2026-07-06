@@ -93,11 +93,11 @@ flowchart LR
     subgraph Backend [FastAPI – port 8512]
         API["/api/chat (SSE)"]
         subgraph LangGraph
-            IN[ingest] --> CL[classify] --> IS[intent] --> RT{route}
-            RT -->|DATA| DT[data]
-            RT -->|RAG| RG[rag]
-            RT -->|FALLBACK| FB[fallback]
-            RT -->|OUT_OF_SCOPE| SC[scope_block]
+            IN[ingest] --> CL[classify] --> RT{"router (árbol)"}
+            RT -->|"data ganadora"| DT[data]
+            RT -->|"metodologia / calendario"| RG[rag]
+            RT -->|"macro<τ u other implícito"| FB[fallback]
+            RT -->|"scope<τ (econ OOS)"| SC[scope_block]
             DT --> MM[memory]
             RG --> MM
             FB --> MM

@@ -22,10 +22,7 @@ import pytest
 from orchestrator.rules import (
     ResolvedEntities,
     apply_business_rules,
-)
-from orchestrator.graph.nodes.ingest import (
     _is_value_desestacionalizado,
-    _normalize_intent_label,
 )
 
 

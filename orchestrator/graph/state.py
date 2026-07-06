@@ -51,6 +51,9 @@ class AgentState(TypedDict, total=False):
     intent: IntentEnvelope
     entities: List[EntityPayload]
     route_decision: str
+    router_scores: Dict[str, float]
+    routing_reason: str
+    calendar_intent: bool
     output: str
     stream_chunks: Annotated[List[str], Topic(str, accumulate=True)]
     parsed_point: Optional[str]

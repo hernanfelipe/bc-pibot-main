@@ -1,10 +1,11 @@
 # Orchestrator PIBot
 
-Motor LangGraph que encapsula todo el flujo del asistente económico: clasificación híbrida (API
-remota `PREDICT_URL` + reglas deterministas), llamadas a la API de series del BCCh, respuestas con
-RAG metodológico y memoria conversacional. El backend FastAPI (`backend/main.py`) ejecuta el grafo y
-reenvía al cliente —vía streaming SSE— los chunks de texto que emiten los nodos por el canal
-`custom`, además del estado por el canal `updates`.
+Motor LangGraph que encapsula todo el flujo del asistente económico: clasificación por modelo (API
+remota `PREDICT_URL`: setfit 5 cabezas de ruteo + JointBERT NER), ruteo por árbol de decisión con
+umbrales, llamadas a la API de series del BCCh, respuestas con RAG metodológico y memoria
+conversacional. El backend FastAPI (`backend/main.py`) ejecuta el grafo y reenvía al cliente —vía
+streaming SSE— los chunks de texto que emiten los nodos por el canal `custom`, además del estado
+por el canal `updates`.
 
 ## Arquitectura general
 ```mermaid
@@ -15,11 +16,11 @@ flowchart LR
    subgraph "LangGraph: Orquestador de grafo"
       IN[ingest]
       CL[classify]
-      IT[intent]
-      RT{router}
+      RT{"router (árbol)"}
       DT[data]
       RG[rag]
       FB[fallback]
+      SC[scope_block]
       MM[memory]
    end
    subgraph Backends
@@ -28,10 +29,11 @@ flowchart LR
       M[(MemoryAdapter + PostgresSaver)]
    end
 
-   UI --> IN --> CL --> IT --> RT
-   RT -->|DATA| DT --> MM
-   RT -->|RAG| RG --> MM
-   RT -->|FALLBACK| FB --> MM
+   UI --> IN --> CL --> RT
+   RT -->|"data"| DT --> MM
+   RT -->|"metodologia / calendario"| RG --> MM
+   RT -->|"macro<τ u other"| FB --> MM
+   RT -->|"scope<τ"| SC --> MM
    MM --> UI
    DT -.-> S
    RG -.-> R
@@ -43,17 +45,28 @@ flowchart LR
 1. **ingest** normaliza la pregunta, garantiza `session_id`, recupera una ventana corta de conversación
    desde `MemoryAdapter` y arma el `context` base.
 2. **classify** usa `classifier_agent.py` (que llama al endpoint `PREDICT_URL`) para obtener un
-   `ClassificationResult` + `history_text` y genera `intent_info` estructurado.
-3. **intent** evalúa macro/intent/context, rellena entidades con el historial y propone un
-   `route_decision` (`data`, `rag` o `fallback`).
-4. **router** valida la decisión y fan-out hacia el nodo final.
-5. **data** construye `ResolvedEntities`, aplica las reglas de negocio
+   `ClassificationResult` con `router_scores` (setfit: `macro`, `scope`, `data`, `metodologia`,
+   `calendario`) + entidades NER normalizadas (JointBERT), y genera `intent_info` estructurado.
+3. **router** ([`graph/nodes/router.py`](./graph/README.md)) aplica el **árbol de decisión** con
+   umbrales (`ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`):
+   `macro<τ` → fallback (saludo/off-topic); `scope<τ` → scope_block (econ fuera de alcance);
+   si no, gana la cabeza de tipo con mayor score (`calendario` → rag con inyección de calendario,
+   `data` → data, `metodologia` → rag); ninguna sobre el piso → fallback ("other" implícito).
+   Rellena entidades con el historial (el NER del turno actual pisa el backfill) y deja
+   `routing_reason` auditable. Score bajo o ausente nunca continúa árbol abajo.
+4. **data** construye `ResolvedEntities`, aplica las reglas de negocio
    (`apply_business_rules`, ver [`rules/`](./rules/README.md)) y produce la fase
    metodológica, tablas, markers de CSV/gráfico y follow-ups.
-6. **rag** alimenta `LLMAdapter` con el retriever creado por `rag/rag_factory.py` (PGVector/FAISS/Chroma).
-7. **fallback** usa el mismo adapter pero sin retriever, ideal para consultas out-of-domain.
+5. **rag** alimenta `LLMAdapter` con el retriever creado por `rag/rag_factory.py` (PGVector/FAISS/Chroma);
+   con `calendar_intent=True` inyecta el calendario de publicaciones y el link canónico en el footer.
+6. **fallback** (endurecido) responde saludos e invita a consultar PIB/IMACEC; NUNCA responde el tema
+   fuera de alcance ni usa memoria conversacional (genera con `history=[]` + sanitizador compartido;
+   respaldo determinístico si el LLM falla).
+7. **scope_block** emite el guardrail fijo "Esta IA responde solamente consultas del PIB e IMACEC"
+   + una sugerencia sanitizada, para preguntas económicas fuera de alcance (IPC, TPM, dólar, UF…).
 8. **memory** sincroniza la salida completa con LangGraph checkpoints + Postgres (o `MemorySaver` en
    local) y conserva metadata relevante (por ejemplo, dominios de gráficos detectados en la salida).
+   El fallback escribe su turno aquí, pero no lee memoria al generar.
 
 ## Mapa de carpetas
 | Ruta | Rol principal |
@@ -61,7 +74,7 @@ flowchart LR
 | `graph/` | Define `AgentState`, nodos LangGraph y utilidades de streaming. |
 | `classifier/` | Clasificación vía API remota `PREDICT_URL` (`classifier_agent.py`) + store de intents por sesión. |
 | `catalog/` | Declaración de intents y helpers para expandir patrones JSON. |
-| `rules/` | Reglas de negocio del post-clasificador (Rule01–Rule18 + ruteo). Ver [README](./rules/README.md). |
+| `rules/` | Reglas de negocio del post-clasificador (Rule01–Rule18). Las reglas de ruteo regex (Rule05/06/Greeting) fueron reemplazadas por el router de árbol. Ver [README](./rules/README.md). |
 | `data/` | Flujo de series BCCh: prompts, fetch, tablas, markers, follow-ups. |
 | `llm/` | `LLMAdapter`, `system_prompt.py` y construcción del mensaje de sistema con guardrails. |
 | `rag/` | Fábrica de retrievers para PGVector/FAISS/Chroma. |

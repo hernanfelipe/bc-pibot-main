@@ -112,63 +112,31 @@ def test_classify_node_persists_intent_event(monkeypatch):
     assert call["predict_raw"] == {"entities": {"domain": ["IMACEC"]}}
 
 
-def test_intent_node_uses_store_for_followup_inheritance(monkeypatch):
-    class StubStore:
-        def history(self, session_id, k=10):
-            return [
-                IntentRecord(
-                    intent="method",
-                    score=0.9,
-                    intent_raw={
-                        "routing": {
-                            "intent": {"label": "methodology"},
-                            "macro": {"label": 1},
-                            "context": {"label": "standalone"},
-                        }
-                    },
-                    predict_raw={
-                        "interpretation": {
-                            "entities_normalized": {
-                                "indicator": ["pib"],
-                                "seasonality": ["nsa"],
-                                "frequency": ["q"],
-                                "period": ["2025-10-01", "2025-12-31"],
-                            }
-                        }
-                    },
-                    turn_id=3,
-                )
-            ]
+def test_router_node_routes_with_tree_scores(monkeypatch):
+    """El router de árbol lee router_scores (setfit 5 cabezas) y decide la ruta.
 
-    monkeypatch.setattr(ag, "_MEMORY", object(), raising=False)
-    monkeypatch.setattr(ag, "_INTENT_STORE", StubStore(), raising=False)
+    Reemplaza al antiguo test de herencia followup vía intent store: el
+    followup quedó pospuesto (fase 2) y el ruteo ahora es lectura pura de
+    los scores del clasificador.
+    """
+    for var in ("ROUTER_TAU_MACRO", "ROUTER_TAU_SCOPE", "ROUTER_TAU_TYPE"):
+        monkeypatch.delenv(var, raising=False)
 
     classification = types.SimpleNamespace(
-        intent="value",
-        context="followup",
-        macro=0,
-        intent_raw={"routing": {"macro": {"label": 0}, "intent": {"label": "value"}, "context": {"label": "followup"}}},
-        predict_raw={
-            "interpretation": {
-                "entities": {},
-                "slot_tags": ["O", "O", "O", "O"],
-                "entities_normalized": {
-                    "indicator": ["imacec"],
-                    "seasonality": ["nsa"],
-                    "frequency": ["m"],
-                    "activity": [],
-                    "region": [],
-                    "investment": [],
-                    "period": ["2026-01-01", "2026-01-31"],
-                },
-            }
+        router_scores={
+            "macro": 0.95,
+            "scope": 0.9,
+            "data": 0.1,
+            "metodologia": 0.85,
+            "calendario": 0.05,
         },
+        normalized={"indicator": "pib"},
     )
 
-    result = ag.intent_node(
+    result = ag.router_node(
         {
-            "question": "puedes darme mas detalles",
-            "session_id": "sess-followup",
+            "question": "como se calcula el pib",
+            "session_id": "sess-tree",
             "user_turn_id": 5,
             "classification": classification,
             "entities": [],
@@ -178,4 +146,6 @@ def test_intent_node_uses_store_for_followup_inheritance(monkeypatch):
     assert result["route_decision"] == "rag"
     assert result["intent"]["intent_cls"] == "method"
     assert result["intent"]["macro_cls"] == 1
+    assert result["intent"]["context_cls"] == "standalone"
     assert result["entities"][0]["indicator"] == "pib"
+    assert result["routing_reason"].startswith("metodologia=")

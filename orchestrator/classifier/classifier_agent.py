@@ -44,6 +44,9 @@ class ClassificationResult:
     context: Optional[str] = None
     intent_raw: Optional[dict] = None
     predict_raw: Optional[dict] = None
+    # Scores del router de árbol (setfit 5 cabezas binarias):
+    # {"macro": p, "scope": p, "data": p, "metodologia": p, "calendario": p}
+    router_scores: Optional[Dict[str, float]] = None
 
 
 # ============================================================
@@ -150,6 +153,33 @@ def _coerce_entities_payload(entities_payload: Any) -> Dict[str, List[str]]:
     return coerced
 
 
+def _coerce_router_score(value: Any) -> Optional[float]:
+    """Acepta float directo o payload {'score'|'confidence'|'prob': x}."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, dict):
+        for key in ("score", "confidence", "prob", "probability"):
+            candidate = value.get(key)
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                return float(candidate)
+    return None
+
+
+def _extract_router_scores(predict_result: Dict[str, Any], predict_source: Dict[str, Any]) -> Optional[Dict[str, float]]:
+    """Extrae ``routing_tree`` (setfit 5 cabezas) del payload de /predict."""
+    payload = predict_result.get("routing_tree")
+    if not isinstance(payload, dict):
+        payload = predict_source.get("routing_tree") if isinstance(predict_source, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    scores: Dict[str, float] = {}
+    for head, raw in payload.items():
+        score = _coerce_router_score(raw)
+        if score is not None:
+            scores[str(head).strip().lower()] = score
+    return scores or None
+
+
 def _classify_via_predict_api(question: str) -> ClassificationResult:
     """Clasificación usando la API remota ``PREDICT_URL`` (microservicio intent-api)."""
     predict_payload = {"text": question}
@@ -234,9 +264,17 @@ def _classify_via_predict_api(question: str) -> ClassificationResult:
     macro = _extract_label(routing_macro)
     context = routing_context_label
     confidence = _extract_confidence(routing_intent)
+    router_scores = _extract_router_scores(predict_result_dict, predict_source)
 
     # Mostrar predicción completa
-    logger.info("[CLASSIFIER_API] intent=%s confidence=%s macro=%s context=%s", intent, confidence, macro, context)
+    logger.info(
+        "[CLASSIFIER_API] intent=%s confidence=%s macro=%s context=%s router_scores=%s",
+        intent,
+        confidence,
+        macro,
+        context,
+        router_scores,
+    )
     logger.debug("[CLASSIFIER_API] Raw entities: %s", entities)
     logger.debug("[CLASSIFIER_API] Normalized entities: %s", normalized)
     
@@ -263,6 +301,7 @@ def _classify_via_predict_api(question: str) -> ClassificationResult:
         context=context,
         intent_raw={"routing": routing_payload},
         predict_raw=predict_raw_for_state,
+        router_scores=router_scores,
     )
 
 def _append_classifier_file_log(
@@ -390,6 +429,7 @@ def build_intent_info(cls: Optional[ClassificationResult]) -> Optional[Dict[str,
             "spans": [],
             "macro": cls.macro,
             "context": cls.context,
+            "router_scores": cls.router_scores or {},
             "calc_mode": cls.calc_mode,
             "activity": cls.activity,
             "region": cls.region,

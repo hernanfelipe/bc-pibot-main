@@ -14,7 +14,6 @@ import pytest
 
 from orchestrator.llm import llm_adapter
 from orchestrator.llm.llm_adapter import (
-    _is_calendar_question,
     _build_calendar_text,
     CALENDAR_URL,
     CALENDAR_LINK_MD,
@@ -42,45 +41,6 @@ def freeze_early_2026(monkeypatch):
 def calendar_text(freeze_early_2026):
     """Texto del calendario con todas las fechas de 2026 visibles."""
     return _build_calendar_text()
-
-
-# ── _is_calendar_question detection ──────────────────────────────
-
-
-def test_detects_cuando_se_publica_pib():
-    assert _is_calendar_question("cuando se publica el pib") is True
-
-
-def test_detects_cuando_se_publica_imacec():
-    assert _is_calendar_question("cuando se publica el imacec") is True
-
-
-def test_detects_proxima_publicacion():
-    assert _is_calendar_question("cual es la próxima publicación del pib") is True
-
-
-def test_detects_calendario_de_publicaciones():
-    assert _is_calendar_question("dame el calendario de publicaciones del imacec") is True
-
-
-def test_detects_fecha_publicacion():
-    assert _is_calendar_question("cual es la fecha de publicación del pib trimestral") is True
-
-
-def test_detects_cuando_sale():
-    assert _is_calendar_question("cuando sale el imacec") is True
-
-
-def test_detects_cuando_publican():
-    assert _is_calendar_question("cuando publican el pib regional") is True
-
-
-def test_does_not_detect_regular_pib_question():
-    assert _is_calendar_question("cuanto crecio el pib en 2025") is False
-
-
-def test_does_not_detect_methodology_question():
-    assert _is_calendar_question("que es el imacec") is False
 
 
 # ── Calendar text content ────────────────────────────────────────
@@ -171,12 +131,14 @@ class _DummyRetriever:
         return []
 
 
-def test_calendar_injected_into_system_prompt_for_calendar_question(freeze_early_2026):
+def test_calendar_injected_into_system_prompt_when_router_flags_it(freeze_early_2026):
+    """La inyección se activa con intent_info['calendar_intent'] (cabeza
+    ``calendario`` del router de árbol); ya no depende de regex sobre el texto."""
     adapter = LLMAdapter(streaming=False, retriever=_DummyRetriever(), mode="rag")
     msgs = adapter._build_messages(
         "cuando se publica el proximo pib",
         history=[],
-        intent_info={},
+        intent_info={"calendar_intent": True},
     )
     system_text = msgs[0].content if hasattr(msgs[0], "content") else str(msgs[0])
     assert "CALENDARIO DE PUBLICACIONES ESTADÍSTICAS 2026" in system_text
@@ -184,10 +146,10 @@ def test_calendar_injected_into_system_prompt_for_calendar_question(freeze_early
     assert CALENDAR_URL in system_text
 
 
-def test_calendar_not_injected_for_regular_question():
+def test_calendar_not_injected_without_router_flag():
     adapter = LLMAdapter(streaming=False, retriever=_DummyRetriever(), mode="rag")
     msgs = adapter._build_messages(
-        "cuanto crecio el pib en 2025",
+        "cuando se publica el proximo pib",
         history=[],
         intent_info={},
     )
@@ -210,7 +172,12 @@ def test_rag_node_fixes_calendar_url_in_output():
 
     node = make_rag_node(_FakeAdapter())
     result = node(
-        {"question": "cuando se publica el pib", "conversation_history": [], "intent": {"intent": "methodology"}},
+        {
+            "question": "cuando se publica el pib",
+            "conversation_history": [],
+            "intent": {"intent": "methodology"},
+            "calendar_intent": True,
+        },
     )
     assert old not in result["output"]
     assert CALENDAR_URL in result["output"]
@@ -234,7 +201,12 @@ def test_rag_node_hides_raw_calendar_url():
 
     node = make_rag_node(_FakeAdapter())
     result = node(
-        {"question": "cuando se publica el imacec", "conversation_history": [], "intent": {"intent": "methodology"}},
+        {
+            "question": "cuando se publica el imacec",
+            "conversation_history": [],
+            "intent": {"intent": "methodology"},
+            "calendar_intent": True,
+        },
     )
     output = result["output"]
     # Raw URL must not appear unwrapped in the body
