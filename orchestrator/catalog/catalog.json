@@ -2235,7 +2235,7 @@
       "has_investment": [1, 0],
       "hist": 1
     },
-    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN_PIB_HIST_TOT/637159154009091991",
+    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN_HIST18_CORR/637854521469707003",
     "series": [
       {"id": "F032.PIB.FLU.N.CLP.HIST.Z.Z.0.A", "short_title": "PIB", "classification": {"indicator": "pib"}, "long_title": "Producto Interno Bruto (histórico, precios corrientes)"},
       {"id": "F033.DDI.FLU.N.CLP.HIST.0.A", "short_title": "Demanda interna", "classification": {"investment": "demanda_interna"}, "long_title": "Demanda interna (histórico, precios corrientes)", "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN_PIB_HIST_GDI/637159154217791991"},
@@ -2276,6 +2276,38 @@
       {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.10.0.A", "short_title": "Región de Los Lagos", "classification": {"region": "los_lagos"}, "long_title": "PIB per cápita para la Región de Los Lagos"},
       {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.11.0.A", "short_title": "Región de Aysén del General Carlos Ibáñez del Campo", "classification": {"region": "aysen"}, "long_title": "PIB per cápita para la Región de Aysén del General Carlos Ibáñez del Campo"},
       {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.12.0.A", "short_title": "Región de Magallanes y de la Antártica Chilena", "classification": {"region": "magallanes"}, "long_title": "PIB per cápita para la Región de Magallanes y de la Antártica Chilena"}
+    ]
+  },
+  "Ahorro externo, series empalmadas, referencia 2018 (miles de millones de pesos)": {
+    "classification": {
+      "indicator": "ahorro_externo",
+      "calc_mode": ["original", "prev_period", "yoy"],
+      "seasonality": "nsa",
+      "frequency": "q",
+      "price": "co",
+      "has_activity": 0,
+      "has_region": 0,
+      "has_investment": 0
+    },
+    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN2018_M3",
+    "series": [
+      {"id": "F033.AEX.FLU.N.CLP.EP18.0.T", "short_title": "Ahorro externo", "classification": {"indicator": "ahorro_externo"}, "long_title": "Ahorro externo a precios corrientes, series empalmadas, referencia 2018 (miles de millones de pesos)"}
+    ]
+  },
+  "Ahorro externo, referencia 2018 (porcentaje del PIB)": {
+    "classification": {
+      "indicator": "ahorro_externo_pib",
+      "calc_mode": ["original", "prev_period", "yoy"],
+      "seasonality": "nsa",
+      "frequency": "q",
+      "price": "co",
+      "has_activity": 0,
+      "has_region": 0,
+      "has_investment": 0
+    },
+    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN2018_M3",
+    "series": [
+      {"id": "F033.AEX.PPI.N.Z.2018.0.T", "short_title": "Ahorro externo (porcentaje del PIB)", "classification": {"indicator": "ahorro_externo_pib"}, "long_title": "Ahorro externo a precios corrientes, referencia 2018 (porcentaje del PIB)"}
     ]
   }
 }

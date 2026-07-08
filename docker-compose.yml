@@ -6,10 +6,7 @@ services:
   backend:
     build:
       context: .
-      dockerfile: backend/Dockerfile
-      args:
-        - BDE_USER=${BDE_USER}
-        - BDE_PASS=${BDE_PASS}
+      dockerfile: backend/Dockerfile.dev
     image: pibot-backend:latest
     container_name: pibot-backend
     ports:
@@ -23,6 +20,8 @@ services:
       - PG_FORCE_LOCALHOST=0
       - PG_DSN=postgresql://postgres:postgres@pibot-postgres:5432/pibot
       - REDIS_URL=redis://default:${REDIS_PASS}@redis-pibot:6379/0
+    volumes:
+      - ./orchestrator/memory/data_store:/app/orchestrator/memory/data_store:ro
     networks:
       - default
       - pibot-db

@@ -212,6 +212,14 @@ def _build_search_kwargs(ent: ResolvedEntities) -> Dict[str, Any]:
     elif act == "none":
         kwargs["has_activity"] = 0
 
+    # per cápita es un modificador del indicador, NO una actividad: los cuadros
+    # de PIB per cápita (nacional y regional) no están desglosados por actividad
+    # (has_activity=0). El clasificador puede etiquetar "per cápita" como span de
+    # actividad (activity_cls=specific → has_activity=1), lo que impediría hacer
+    # match con el cuadro regional per cápita (has_activity=0). Forzamos 0.
+    if str(ent.indicator_ent or "").strip().lower() == "pib_per_capita":
+        kwargs["has_activity"] = 0
+
     reg = str(ent.region_cls or "").strip().lower()
     if reg in ("general", "specific"):
         kwargs["has_region"] = 1
@@ -226,6 +234,19 @@ def _build_search_kwargs(ent: ResolvedEntities) -> Dict[str, Any]:
         kwargs["has_investment"] = 1
     elif inv == "none":
         kwargs["has_investment"] = 0
+
+    # Ahorro externo es un indicador propio (cuadro CCNN2018_M3), NO un componente
+    # del Gasto del PIB. El clasificador lo tagea como investment (investment_cls=
+    # specific → has_investment=1), lo que impediría el match con su cuadro
+    # (has_investment=0). Forzamos 0, análogo al caso per cápita.
+    # Además el indicador identifica unívocamente el cuadro y la serie solo existe
+    # a precios corrientes; NO restringimos por price, porque Rule09 fija price=enc
+    # por defecto en consultas bare ("ahorro externo del 1T2026") y dejaría la
+    # búsqueda sin match contra el cuadro (price=co). Con price=co explícito ("a
+    # precios corrientes") también matchea al no estar la clave en los kwargs.
+    if str(ent.indicator_ent or "").strip().lower() in ("ahorro_externo", "ahorro_externo_pib"):
+        kwargs["has_investment"] = 0
+        kwargs.pop("price", None)
 
     if ent.hist is not None:
         kwargs["hist"] = ent.hist
@@ -245,6 +266,28 @@ def _filter_series_by_entities(
     series = observations.get("series") or []
     if not isinstance(series, list) or not series:
         return observations
+
+    # Filtro por región (selector fuerte, declarativo). Cuando un mismo payload
+    # agrupa una serie por región (cuadro multi-región, p.ej. "PIB per cápita por
+    # región"), nos quedamos solo con la serie de la región solicitada usando el
+    # `classification_series.region` ya presente en el data_store — así el
+    # target_series y la URL/idSerie apuntan a la región correcta. En cuadros de
+    # una sola región (region a nivel de cuadro) las series no declaran region y
+    # este filtro no aplica, por lo que no se pierde nada.
+    region = str(ent.region_ent or "").strip().lower()
+    if region:
+        region_series = [
+            s for s in series
+            if str((s.get("classification_series") or {}).get("region") or "").strip().lower() == region
+        ]
+        if region_series and len(region_series) != len(series):
+            observations = dict(observations)
+            observations["series"] = region_series
+            series = region_series
+            logger.info(
+                "[DATA_NODE] series filtered by region=%s kept=%d total=%d",
+                region, len(region_series), len(observations.get("series", [])),
+            )
 
     constraints: Dict[str, str] = {}
     price = str(ent.price or "").strip().lower()

@@ -58,6 +58,17 @@ FREQUENCY_TERMS: Dict[str, List[str]] = {
     ],
 }
 
+# ─── Modificador per cápita ────────────────────────────────────────────────────
+# "per cápita" NO es una actividad económica: es un modificador de primera clase
+# del indicador PIB (equivalente a seasonality/frequency) que enruta a un cuadro
+# distinto (PIB per cápita nacional o regional). Se define aquí como única fuente
+# de verdad declarativa y se referencia desde los vocabularios de actividad por
+# compatibilidad con el puente `activity=per_capita → indicator=pib_per_capita`.
+PER_CAPITA_TERMS: List[str] = [
+    "per capita", "per cápita", "percapita", "por habitante", "por persona",
+    "por cada habitante",
+]
+
 # ─── Actividades por indicador ─────────────────────────────────────────────────
 
 ACTIVITY_TERMS_IMACEC: Dict[str, List[str]] = {
@@ -72,10 +83,7 @@ ACTIVITY_TERMS_IMACEC: Dict[str, List[str]] = {
         "impuestos", "impuestos netos sobre productos", "impuestos netos",
         "impuestos sobre productos", "impuestos sobre productos netos",
     ],
-    "per_capita": [
-        "per capita", "per cápita", "percapita", "por habitante", "por persona",
-        "por cada habitante",
-    ],
+    "per_capita": PER_CAPITA_TERMS,
 }
 
 ACTIVITY_TERMS_PIB: Dict[str, List[str]] = {
@@ -170,10 +178,7 @@ ACTIVITY_TERMS_PIB: Dict[str, List[str]] = {
         "impuestos", "impuestos netos sobre productos", "impuestos netos",
         "impuestos sobre productos", "impuestos sobre productos netos",
     ],
-    "per_capita": [
-        "per capita", "per cápita", "por habitante", "por persona",
-        "por cada habitante",
-    ],
+    "per_capita": PER_CAPITA_TERMS,
 }
 
 # Subconjunto de actividades PIB para contexto regional.

@@ -26,6 +26,9 @@ config.txt
 azure.credentials
 *.azureauth
 
+# data_store generado por ingest (grande, no versionar)
+orchestrator/memory/data_store/
+
 # ------------------------------------------------------------------------------
 # Python
 # ------------------------------------------------------------------------------
