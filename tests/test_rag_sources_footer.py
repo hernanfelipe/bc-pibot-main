@@ -1,4 +1,4 @@
-from orchestrator.graph.nodes.llm import make_rag_node
+from orchestrator.graph.nodes.rag import make_rag_node
 from orchestrator.llm import llm_adapter as llma
 from orchestrator.llm.llm_adapter import LLMAdapter
 

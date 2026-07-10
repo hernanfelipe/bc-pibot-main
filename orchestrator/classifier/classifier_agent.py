@@ -153,31 +153,65 @@ def _coerce_entities_payload(entities_payload: Any) -> Dict[str, List[str]]:
     return coerced
 
 
+# Cabezas binarias del router de árbol. Al extraer scores se filtra a estas
+# claves: el bloque legacy `routing` también trae `intent`/`context` con labels
+# string que no son cabezas de ruteo.
+_ROUTER_HEADS = ("macro", "scope", "data", "metodologia", "calendario")
+
+
 def _coerce_router_score(value: Any) -> Optional[float]:
-    """Acepta float directo o payload {'score'|'confidence'|'prob': x}."""
+    """Convierte el payload de una cabeza a P(clase 1).
+
+    Acepta:
+      - float directo (ya es P(clase 1));
+      - {'label': 0|1, 'confidence': c} — formato de la API 1.1.0. La
+        confianza es del label PREDICHO, no de la clase 1, así que
+        P(clase 1) = c si label==1, si no 1-c. Coercer `c` directo rompería
+        el gate de scope (un rechazo confiado pasaría como aceptación).
+      - {'score'|'prob'|'probability': x} sin label (x ya es P(clase 1)).
+    """
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
-    if isinstance(value, dict):
-        for key in ("score", "confidence", "prob", "probability"):
-            candidate = value.get(key)
-            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
-                return float(candidate)
+    if not isinstance(value, dict):
+        return None
+    label = value.get("label")
+    has_binary_label = isinstance(label, int) and not isinstance(label, bool) and label in (0, 1)
+    for key in ("score", "prob", "probability", "confidence"):
+        candidate = value.get(key)
+        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+            confidence = float(candidate)
+            if key == "confidence" and has_binary_label:
+                return confidence if label == 1 else 1.0 - confidence
+            return confidence
+    if has_binary_label:
+        return float(label)
     return None
 
 
 def _extract_router_scores(predict_result: Dict[str, Any], predict_source: Dict[str, Any]) -> Optional[Dict[str, float]]:
-    """Extrae ``routing_tree`` (setfit 5 cabezas) del payload de /predict."""
-    payload = predict_result.get("routing_tree")
-    if not isinstance(payload, dict):
-        payload = predict_source.get("routing_tree") if isinstance(predict_source, dict) else None
-    if not isinstance(payload, dict):
-        return None
-    scores: Dict[str, float] = {}
-    for head, raw in payload.items():
-        score = _coerce_router_score(raw)
-        if score is not None:
-            scores[str(head).strip().lower()] = score
-    return scores or None
+    """Extrae los scores de las 5 cabezas de ruteo del payload de /predict.
+
+    Acepta ``routing_tree`` ({head: float}, contrato original) y ``routing``
+    ({head: {label, confidence}}, formato de la API 1.1.0), en ese orden de
+    preferencia. Solo considera las cabezas de ``_ROUTER_HEADS``.
+    """
+    for block in ("routing_tree", "routing"):
+        payload = predict_result.get(block)
+        if not isinstance(payload, dict):
+            payload = predict_source.get(block) if isinstance(predict_source, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        scores: Dict[str, float] = {}
+        for head, raw in payload.items():
+            head_name = str(head).strip().lower()
+            if head_name not in _ROUTER_HEADS:
+                continue
+            score = _coerce_router_score(raw)
+            if score is not None:
+                scores[head_name] = score
+        if scores:
+            return scores
+    return None
 
 
 def _classify_via_predict_api(question: str) -> ClassificationResult:

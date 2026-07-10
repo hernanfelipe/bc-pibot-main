@@ -70,15 +70,18 @@ del usuario en memoria (`on_user_turn` → `user_turn_id`), carga la ventana de 
 
 **Una** llamada HTTP a `PREDICT_URL` que devuelve dos bloques de modelos distintos:
 
-- `routing_tree` — las **5 cabezas binarias del setfit** (`macro`, `scope`, `data`,
-  `metodologia`, `calendario`), coercidas a `ClassificationResult.router_scores`.
-  Es el único insumo de ruteo.
+- `routing` — las **5 cabezas binarias del setfit** (`macro`, `scope`, `data`,
+  `metodologia`, `calendario`), cada una `{label: 0|1, confidence}`. Se convierten a
+  P(clase 1) con `score = confidence si label==1, si no 1-confidence` y se materializan
+  en `ClassificationResult.router_scores`. Es el único insumo de ruteo. (También se
+  acepta el formato alternativo `routing_tree` con floats P(clase 1) directos, que
+  tiene preferencia si viene.)
 - `interpretation` — el JointBERT de NER/intents finos (`calc_mode`, `activity`, `region`,
   `investment`, `req_form` + slots). Se recomputa localmente con `normalize_entities` y
   parametriza el nodo DATA. **No rutea.**
 
 Además registra la clasificación en el `intent_store` (Postgres → Redis → memoria).
-Si la respuesta no trae `routing_tree`, el router lo detecta y rutea a fallback (default seguro).
+Si la respuesta no trae cabezas de ruteo, el router lo detecta y rutea a fallback (default seguro).
 
 ### `router` (`nodes/router.py`) — el árbol de decisión
 
@@ -146,7 +149,7 @@ de negocio** CAT01–CAT18 (`orchestrator/rules/apply_business_rules`), seleccio
 `data_store` y responde con un loop de function calling (streaming) — tablas, markers de
 CSV/gráfico y footer con fuente BDE. Detalle en [`../data/README.md`](../data/README.md).
 
-### `rag` (`nodes/llm.py` + `llm/llm_adapter.py`)
+### `rag` (`nodes/rag.py` + `llm/llm_adapter.py`)
 
 Metodología y calendario. `LLMAdapter` en modo `rag` recupera del corpus (PGVector, filtro por
 `topic`/`sector`/`seasonality`) con **guardrail de evidencia**: si `docs < RAG_MIN_DOCS` o el
@@ -157,7 +160,7 @@ la salida: higiene de URLs del calendario (`_fix_calendar_url`, `_strip_calendar
 calendario de publicaciones 2026 filtrado a fechas futuras y el footer fuerza la referencia
 canónica al calendario como primera fuente.
 
-### `fallback` (`nodes/llm.py`) — nodo unificado de 3 casos
+### `fallback` (`nodes/fallback.py`) — nodo unificado de 3 casos
 
 Absorbe **todos** los casos fuera de flujo del árbol; el comportamiento y el prompt los
 selecciona `state["fallback_case"]` (lo escribe el router):
@@ -215,7 +218,7 @@ memoria al generar.
 
 ## Documentación relacionada
 
-- [02 · Clasificación y ruteo](../../docs/detallado/02-clasificacion-y-ruteo.md) — el árbol en detalle (contrato `routing_tree`, umbrales, qué regex reemplazó cada rama)
+- [02 · Clasificación y ruteo](../../docs/detallado/02-clasificacion-y-ruteo.md) — el árbol en detalle (contrato `routing`, umbrales, qué regex reemplazó cada rama)
 - [01 · Grafo LangGraph](../../docs/detallado/01-grafo-langgraph.md) — `AgentState` campo a campo, streaming, checkpointing
 - [06 · Nodos LLM](../../docs/detallado/06-nodos-llm.md) — rag y fallback unificado en profundidad
 - [README del orquestador](../README.md)

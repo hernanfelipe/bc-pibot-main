@@ -193,8 +193,8 @@ Cada nodo se crea con una **factory** `make_*_node(...)` que recibe sus dependen
 | `make_classify_node(intent_store, classify_fn, intent_info_builder)` (`classify.py`) | Intent store + funciones del clasificador |
 | `make_router_node()` (`router.py`) | — (árbol de decisión puro; umbrales por env `ROUTER_TAU_*`) |
 | `make_data_node(memory_adapter)` (`data.py`) | Memoria (reservado) |
-| `make_rag_node(llm_adapter)` (`llm.py`) | `LLMAdapter` modo `rag` con retriever |
-| `make_fallback_node(llm_adapter)` (`llm.py`) | `LLMAdapter` (usa solo su `_chat`) — nodo unificado de 3 casos, genera sin memoria y con salida sanitizada |
+| `make_rag_node(llm_adapter)` (`rag.py`) | `LLMAdapter` modo `rag` con retriever |
+| `make_fallback_node(llm_adapter)` (`fallback.py`) | `LLMAdapter` (usa solo su `_chat`) — nodo unificado de 3 casos, genera sin memoria y con salida sanitizada |
 | `make_memory_node(memory_adapter, intent_store)` (`memory.py`) | Memoria + intent store |
 
 `build_graph()` (`agent_graph.py:114-158`) hace el cableado completo: crea los nodos con los backends singleton, agrega aristas fijas y la condicional, y compila con checkpointer:

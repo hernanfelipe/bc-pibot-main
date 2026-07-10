@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator.classifier.classifier_agent import ClassificationResult, build_intent_info
 import orchestrator.graph.agent_graph as ag
-from orchestrator.graph.nodes.llm import FALLBACK_SAFE_TEXT, OUT_OF_SCOPE_GUARDRAIL
+from orchestrator.graph.nodes.fallback import FALLBACK_SAFE_TEXT, OUT_OF_SCOPE_GUARDRAIL
 
 # ---------------------------------------------------------------------------
 # Stubs

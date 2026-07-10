@@ -48,7 +48,7 @@ flowchart LR
         end
     end
     subgraph Servicios
-        IA["intent-api /predict\nsetfit routing_tree (5 cabezas)\n+ JointBERT NER"]
+        IA["intent-api /predict\nsetfit routing (5 cabezas)\n+ JointBERT NER"]
         DS[("data_store\nJSON precalculados\n(horneado en la imagen)")]
         PV[("PGVector\ndocs metodológicos")]
         PG[("Postgres\nturnos·facts·intents·checkpoints")]
@@ -83,7 +83,7 @@ sequenceDiagram
     B->>I: graph.stream(state, thread_id=session_id)
     I->>I: registra turno usuario, carga ventana (8 turnos)\ny snapshot AgentState del turno previo
     I->>C: state
-    C->>C: POST PREDICT_URL → routing_tree (setfit) + interpretation (NER)\nnormalize_entities → ClassificationResult\nregistra en tabla intents
+    C->>C: POST PREDICT_URL → routing (setfit) + interpretation (NER)\nnormalize_entities → ClassificationResult\nregistra en tabla intents
     C->>N: state
     N->>N: árbol con umbrales: macro? → scope? → tipo\n(data | metodologia | calendario)\nbackfill de entidades del turno previo\n→ route_decision + routing_reason
     N->>D: data | rag | fallback (caso: chitchat/econ_oos/ambiguo)
@@ -111,7 +111,7 @@ Las cuatro rutas terminales:
 | Documento | Qué encontrarás |
 |---|---|
 | [01 · El grafo LangGraph](01-grafo-langgraph.md) | `AgentState` campo a campo, cableado de nodos, canal de streaming (`Topic` + `StreamWriter`, modos `custom`/`updates`), checkpointing por `thread_id`, bootstrap de backends con fallbacks y por qué el árbol vive como lógica del router y no como topología |
-| [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md) | Contrato JSON del microservicio `PREDICT_URL` (`routing_tree` setfit vs `interpretation` NER), `ClassificationResult`, pipeline del normalizador (vocabularios fuzzy, períodos, inferencias, umbral 0.65), y **el árbol de decisión del router**: tabla, umbrales `ROUTER_TAU_*`, desempates, `routing_reason` y qué regex reemplazó cada rama |
+| [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md) | Contrato JSON del microservicio `PREDICT_URL` (`routing` setfit vs `interpretation` NER), `ClassificationResult`, pipeline del normalizador (vocabularios fuzzy, períodos, inferencias, umbral 0.65), y **el árbol de decisión del router**: tabla, umbrales `ROUTER_TAU_*`, desempates, `routing_reason` y qué regex reemplazó cada rama |
 | [03 · Reglas de negocio](03-reglas-de-negocio.md) | `ResolvedEntities`, la traza `applied_rules`, el pipeline ordenado de 16 pasos y la ficha completa de cada regla CAT01–CAT18 (trigger → efecto → racional económico) |
 | [04 · Nodo DATA](04-nodo-data.md) | Selección del cuadro en el data_store, el loop de function calling (streaming, 16 iteraciones máx.), las 6 herramientas y sus convenciones anti-error, el `SYSTEM_PROMPT`, las ~20 instrucciones dinámicas, el prefetch determinista de nivel/participación y el contrato de salida (fuente + XLSX) |
 | [05 · Pipeline de datos](05-pipeline-datos.md) | `catalog.json`, cliente API BDE, `ingest_series.py` (fórmulas, agregaciones M→T→A, extrema/rankings), esquema completo del payload, generación en el build de Docker y la capa legacy Redis/BCCh |

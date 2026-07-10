@@ -28,18 +28,18 @@ Este documento explica cómo PIBot entiende una pregunta y decide por qué rama 
 
 PIBot **no clasifica localmente**: los modelos viven en un microservicio aparte (`intent-api`) y se consumen por HTTP. `_classify_via_predict_api` (`orchestrator/classifier/classifier_agent.py`) hace `POST PREDICT_URL {"text": question}` con timeout `PREDICT_TIMEOUT_SECONDS` (default 10 s) y parsea una respuesta con dos bloques de modelos distintos:
 
-- **`routing_tree`** — las 5 cabezas binarias del modelo **setfit** (`bc_pibot_intent_setfit`: encoder mpnet multilingüe fine-tuned multi-task). Es el único insumo de **ruteo**.
+- **`routing`** — las 5 cabezas binarias del modelo **setfit** (`bc_pibot_intent_setfit`: encoder mpnet multilingüe fine-tuned multi-task; router HF `smenaaliaga/pibot-intent-router-v2`). Es el único insumo de **ruteo**.
 - **`interpretation`** — el JointBERT de NER/intents finos. Parametriza el nodo **DATA** (no rutea).
 
 ```json
 {
   "text": "...",
-  "routing_tree": {
-    "macro":       0.98,
-    "scope":       0.91,
-    "data":        0.83,
-    "metodologia": 0.07,
-    "calendario":  0.02
+  "routing": {
+    "macro":       { "label": 1, "confidence": 0.98 },
+    "scope":       { "label": 1, "confidence": 0.91 },
+    "data":        { "label": 1, "confidence": 0.83 },
+    "metodologia": { "label": 0, "confidence": 0.93 },
+    "calendario":  { "label": 0, "confidence": 0.98 }
   },
   "interpretation": {
     "intents": {
@@ -59,21 +59,21 @@ Semántica de cada *head*:
 
 | Head | Pregunta que responde | Para qué se usa |
 |---|---|---|
-| `routing_tree.macro` | ¿Es una pregunta macroeconómica? | Nivel 1 del árbol: bajo umbral ⇒ fallback (saludo/off-topic) |
-| `routing_tree.scope` | ¿Es sobre PIB o IMACEC? (IPC/TPM/dólar ⇒ 0) | Nivel 2: bajo umbral ⇒ fallback caso `econ_out_of_scope` |
-| `routing_tree.data` | ¿Pide un dato/cifra? | Nivel 3: gana ⇒ nodo DATA |
-| `routing_tree.metodologia` | ¿Pide una explicación metodológica? | Nivel 3: gana ⇒ nodo RAG |
-| `routing_tree.calendario` | ¿Pregunta por fechas de publicación? | Nivel 3: gana ⇒ RAG + inyección del calendario |
+| `routing.macro` | ¿Es una pregunta macroeconómica? | Nivel 1 del árbol: bajo umbral ⇒ fallback (saludo/off-topic) |
+| `routing.scope` | ¿Es sobre PIB o IMACEC? (IPC/TPM/dólar ⇒ 0) | Nivel 2: bajo umbral ⇒ fallback caso `econ_out_of_scope` |
+| `routing.data` | ¿Pide un dato/cifra? | Nivel 3: gana ⇒ nodo DATA |
+| `routing.metodologia` | ¿Pide una explicación metodológica? | Nivel 3: gana ⇒ nodo RAG |
+| `routing.calendario` | ¿Pregunta por fechas de publicación? | Nivel 3: gana ⇒ RAG + inyección del calendario |
 | `intents.calc_mode` | `original`, `prev_period`, `yoy`, `contribution`, `share` | Métrica/cuadro que consultará el nodo DATA |
 | `intents.activity` / `region` / `investment` | `specific`, `general`, `none` | Presencia y granularidad de desgloses |
 | `intents.req_form` | `point`, `range`, `latest` | Forma temporal de la petición |
 | NER (`entities`) | `indicator`, `frequency`, `period`, `seasonality`, `activity`, `region`, `investment`, `price` | Slots crudos extraídos del texto |
 
-Los scores se coercen con `_extract_router_scores` (acepta float directo o payload `{"score"|"confidence": x}`) y se materializan en `ClassificationResult.router_scores`. Si la respuesta **no trae** `routing_tree`, el router lo loguea como error y rutea a **fallback** (default seguro; nunca crashea).
+Los scores se convierten a **P(clase 1)** con `_extract_router_scores` + `_coerce_router_score` y se materializan en `ClassificationResult.router_scores`. La conversión es **label-aware**: `confidence` es la confianza del label *predicho*, así que `score = confidence si label==1, si no 1-confidence` — coercer la confianza cruda invertiría los rechazos confiados (p. ej. "dólar" con `scope={label:0, confidence:0.9997}` necesita score ≈ 0.0003, no 0.9997, para que el gate lo bloquee). También se acepta el bloque alternativo `routing_tree` (`{head: float}` con P(clase 1) directo o `{"score"|"prob": x}`), con preferencia sobre `routing`; las entradas legacy de `routing` que no son cabezas (`intent`, `context`, con labels string) se ignoran. Si la respuesta **no trae** cabezas de ruteo, el router lo loguea como error y rutea a **fallback** (default seguro; nunca crashea).
 
 El resto del resultado se materializa en la misma dataclass `ClassificationResult`, que guarda los atajos planos (`calc_mode`, `activity`, …) y el payload completo `predict_raw = {..., "interpretation": {..., "entities", "entities_normalized"}}` — autoritativo para **parametrizar el nodo DATA**.
 
-El contrato central del sistema queda: *`routing_tree` decide la rama; `interpretation` parametriza la rama DATA*.
+El contrato central del sistema queda: *`routing` decide la rama; `interpretation` parametriza la rama DATA*.
 
 Trazabilidad: `_append_classifier_file_log` (`classifier_agent.py:268-337`) agrega a `orchestrator/logs/run_main.log` (configurable con `RUN_MAIN_LOG`) el `predict_raw` completo y una tabla `PRESENT/MISSING` de los 12 parámetros mapeados — es la herramienta de primera línea para depurar clasificaciones.
 
@@ -154,7 +154,7 @@ comportamiento (saludo / guardrail / clarificación).
 
 - **Desempate determinista** en el nivel 3: `calendario > data > metodologia` (a igual score gana la más específica; un score mayor siempre gana a la prioridad).
 - **Umbrales por entorno** (`get_router_thresholds`): `ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`. `τ_scope` es el **gate crítico** — un falso positivo ahí manda una pregunta fuera de alcance al nodo de datos — por eso exige más confianza.
-- **Propiedad de seguridad**: score bajo, ausente o inválido en cualquier nivel **termina** en el nodo fallback (con el caso que corresponda) — nunca continúa árbol abajo. Llegar a `data`/`rag` exige ganar las tres decisiones con confianza. Si `routing_tree` no vino en la respuesta del API ⇒ `fallback` caso `ambiguous` con log de error.
+- **Propiedad de seguridad**: score bajo, ausente o inválido en cualquier nivel **termina** en el nodo fallback (con el caso que corresponda) — nunca continúa árbol abajo. Llegar a `data`/`rag` exige ganar las tres decisiones con confianza. Si las cabezas de ruteo (`routing`/`routing_tree`) no vinieron en la respuesta del API ⇒ `fallback` caso `ambiguous` con log de error.
 - **`routing_reason`**: cada decisión queda explicada en el state y en logs (`[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=... | reason=scope=0.31<0.70`). Es la herramienta de primera línea para depurar ruteo y, a futuro, calibrar los umbrales con tráfico real.
 
 ### 3.2 Qué regex reemplazó cada rama

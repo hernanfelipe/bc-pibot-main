@@ -19,7 +19,7 @@ from typing import List
 
 import pytest
 
-from orchestrator.graph.nodes.llm import (
+from orchestrator.graph.nodes.fallback import (
     AMBIGUOUS_SAFE_TEXT,
     FALLBACK_SAFE_TEXT,
     OUT_OF_SCOPE_FALLBACK_SUGGESTION,

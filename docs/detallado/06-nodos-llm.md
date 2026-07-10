@@ -7,7 +7,8 @@ Dos de los tres nodos terminales del grafo generan texto con un LLM "conversacio
 
 | Archivos que cubre | Rol |
 |---|---|
-| `orchestrator/graph/nodes/llm.py` | Los nodos rag y fallback + post-procesado de calendario + footer metodológico + sanitizador compartido |
+| `orchestrator/graph/nodes/rag.py` | El nodo rag + post-procesado de calendario + footer metodológico |
+| `orchestrator/graph/nodes/fallback.py` | El nodo fallback unificado + sanitizador + guardrail/blocklist/textos seguros |
 | `orchestrator/llm/llm_adapter.py` | `LLMAdapter`: mensajes, RAG, guardrail, calendario, streaming |
 | `orchestrator/rag/rag_factory.py` | Factory del retriever (PGVector → FAISS → Chroma) |
 | `orchestrator/llm/system_prompt.py` | **Fuente única** de los prompts del sistema (modos rag/fallback) |
@@ -82,14 +83,14 @@ sequenceDiagram
 
 ---
 
-## 3. Nodo `rag` (`orchestrator/graph/nodes/llm.py:211-247`)
+## 3. Nodo `rag` (`orchestrator/graph/nodes/rag.py`)
 
 Envuelve `_run_llm` (streaming chunk a chunk hacia el writer) y aplica post-procesado determinista sobre el texto completo:
 
 1. `_fix_calendar_url` — reemplaza la URL antigua alucinada del calendario y convierte URLs crudas en link markdown canónico.
 2. `_strip_calendar_from_body` — elimina del cuerpo cualquier oración/viñeta con link al calendario (la referencia va solo en el footer).
 3. `_dedup_calendar_refs` — si aun así quedó en cuerpo y footer, la quita del footer.
-4. **Footer metodológico** (`_build_methodology_footer`, `orchestrator/graph/nodes/llm.py`): "Para mayor información, puedes consultar los documentos disponibles en la web oficial del Banco Central de Chile:" + hasta **2** fuentes `- [docname](link)` desde `adapter.get_last_rag_sources()`. Si el router marcó `calendar_intent`, la referencia canónica al calendario se fuerza como primera fuente. No se agrega si la respuesta fue un error de generación ni si ya existe un footer equivalente.
+4. **Footer metodológico** (`_build_methodology_footer`, `orchestrator/graph/nodes/rag.py`): "Para mayor información, puedes consultar los documentos disponibles en la web oficial del Banco Central de Chile:" + hasta **2** fuentes `- [docname](link)` desde `adapter.get_last_rag_sources()`. Si el router marcó `calendar_intent`, la referencia canónica al calendario se fuerza como primera fuente. No se agrega si la respuesta fue un error de generación ni si ya existe un footer equivalente.
 
 ## 4. Calendario de publicaciones
 
@@ -97,7 +98,7 @@ Cuando la cabeza `calendario` del clasificador gana el nivel de tipo del árbol 
 
 Nota de mantenimiento: las entradas del calendario están **hardcodeadas para 2026** — requieren actualización anual (los tests `tests/test_calendar_injection.py` congelan la fecha para validar el filtrado dinámico).
 
-## 5. Nodo `fallback` unificado — 3 casos (`orchestrator/graph/nodes/llm.py`)
+## 5. Nodo `fallback` unificado — 3 casos (`orchestrator/graph/nodes/fallback.py`)
 
 Atiende **todos** los casos fuera de flujo del árbol; el comportamiento y el prompt los selecciona `state["fallback_case"]` (lo escribe el router, [02 §3.1](02-clasificacion-y-ruteo.md#31-la-tabla-del-árbol)):
 

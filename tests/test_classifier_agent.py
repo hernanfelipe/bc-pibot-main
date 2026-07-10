@@ -1,5 +1,7 @@
 import types
 
+import pytest
+
 from orchestrator.classifier import classifier_agent as ca
 
 
@@ -123,6 +125,136 @@ def test_non_value_intent_keeps_empty_indicator_when_frequency_missing(monkeypat
     assert result.intent == "methodology"
     assert result.entities["indicator"] == []
     assert result.entities["frequency"] == []
+
+
+# ---------------------------------------------------------------------------
+# router_scores: extracción desde routing_tree (contrato original) y routing
+# (formato API 1.1.0 con {label, confidence} por cabeza)
+# ---------------------------------------------------------------------------
+
+
+def _predict_with(monkeypatch, predict_response):
+    def fake_post_json(url, payload, timeout=None):
+        return predict_response
+
+    monkeypatch.setattr(ca, "PREDICT_URL", "predict-url")
+    monkeypatch.setattr(ca, "post_json", fake_post_json)
+    return ca._classify_via_predict_api("q")
+
+
+def test_router_scores_from_routing_tree_floats(monkeypatch):
+    result = _predict_with(
+        monkeypatch,
+        {
+            "text": "q",
+            "interpretation": {"entities": {}},
+            "routing_tree": {
+                "macro": 0.95,
+                "scope": 0.9,
+                "data": 0.8,
+                "metodologia": 0.1,
+                "calendario": 0.05,
+            },
+        },
+    )
+    assert result.router_scores == {
+        "macro": 0.95,
+        "scope": 0.9,
+        "data": 0.8,
+        "metodologia": 0.1,
+        "calendario": 0.05,
+    }
+
+
+def test_router_scores_from_routing_label_confidence(monkeypatch):
+    """Formato API 1.1.0: score = confidence si label==1, si no 1-confidence."""
+    result = _predict_with(
+        monkeypatch,
+        {
+            "text": "q",
+            "interpretation": {"entities": {}},
+            "routing": {
+                "macro": {"label": 1, "confidence": 0.96},
+                "scope": {"label": 1, "confidence": 0.99},
+                "data": {"label": 1, "confidence": 0.9},
+                "metodologia": {"label": 0, "confidence": 0.99},
+                "calendario": {"label": 0, "confidence": 0.98},
+            },
+        },
+    )
+    scores = result.router_scores
+    assert scores["macro"] == pytest.approx(0.96)
+    assert scores["scope"] == pytest.approx(0.99)
+    assert scores["data"] == pytest.approx(0.9)
+    assert scores["metodologia"] == pytest.approx(0.01)
+    assert scores["calendario"] == pytest.approx(0.02)
+
+
+def test_router_scores_confident_negative_scope_stays_low(monkeypatch):
+    """Caso dólar: scope label=0 con confianza alta debe dar score BAJO.
+
+    Coercer la confianza cruda (0.9997) pasaría el gate TAU_SCOPE=0.7 y
+    mandaría una pregunta fuera de alcance al nodo de datos.
+    """
+    result = _predict_with(
+        monkeypatch,
+        {
+            "text": "cual es el valor del dolar hoy",
+            "interpretation": {"entities": {}},
+            "routing": {
+                "macro": {"label": 1, "confidence": 0.96},
+                "scope": {"label": 0, "confidence": 0.9997},
+                "data": {"label": 1, "confidence": 0.9997},
+                "metodologia": {"label": 0, "confidence": 0.9998},
+                "calendario": {"label": 0, "confidence": 0.9999},
+            },
+        },
+    )
+    assert result.router_scores["scope"] == pytest.approx(0.0003)
+
+    from orchestrator.graph.nodes.router import resolve_tree_route
+
+    decision, _reason, _calendar, label, case = resolve_tree_route(result.router_scores)
+    assert decision == "out_of_scope"
+    assert case == "econ_out_of_scope"
+
+
+def test_router_scores_routing_tree_preferred_over_routing(monkeypatch):
+    result = _predict_with(
+        monkeypatch,
+        {
+            "text": "q",
+            "interpretation": {"entities": {}},
+            "routing_tree": {"macro": 0.9, "scope": 0.9, "data": 0.9},
+            "routing": {"macro": {"label": 0, "confidence": 0.9}},
+        },
+    )
+    assert result.router_scores["macro"] == pytest.approx(0.9)
+
+
+def test_router_scores_ignore_legacy_routing_entries(monkeypatch):
+    """`routing` legacy trae intent/context con labels string: no son cabezas."""
+    result = _predict_with(
+        monkeypatch,
+        {
+            "text": "q",
+            "interpretation": {"entities": {}},
+            "routing": {
+                "macro": {"label": 1, "confidence": 0.95},
+                "intent": {"label": "value", "confidence": 0.95},
+                "context": {"label": "standalone", "confidence": 0.9},
+            },
+        },
+    )
+    assert result.router_scores == {"macro": pytest.approx(0.95)}
+
+
+def test_router_scores_absent_when_no_routing_blocks(monkeypatch):
+    result = _predict_with(
+        monkeypatch,
+        {"text": "q", "interpretation": {"entities": {}}},
+    )
+    assert result.router_scores is None
 
 
 def test_req_form_point_is_coerced_to_range_when_period_spans_multiple_quarters(monkeypatch):

@@ -44,7 +44,7 @@ Constantes a nivel de módulo consumidas por el resto del código (`PREDICT_URL`
 | | `OPENAI_EMBEDDINGS_MODEL` | `text-embedding-3-large` | Embeddings RAG |
 | | `USE_AZURE`, `AZURE_OPENAI_*` | false | Modo Azure (§1.1) |
 | | `DATA_RESPONSE_TEMPERATURE`, `MAX_TOOL_LOOPS` | 0.0 / 16 | Nodo DATA |
-| Clasificador | `PREDICT_URL` | `http://localhost:8000/predict` | Microservicio intent-api (setfit `routing_tree` + JointBERT NER) |
+| Clasificador | `PREDICT_URL` | `http://localhost:8000/predict` | Microservicio intent-api (setfit `routing` + JointBERT NER) |
 | | `PREDICT_TIMEOUT_SECONDS` | 10 | Timeout de clasificación |
 | | `PIBOT_INTENT_CONFIDENCE_THRESHOLD` | 0.65 | Umbral heads activity/region/investment |
 | Router (árbol) | `ROUTER_TAU_MACRO` | 0.5 | Nivel 1: bajo el umbral ⇒ fallback (saludo/off-topic) |
