@@ -63,6 +63,8 @@ def _unit_from_cuadro_name(cuadro_name: str) -> str:
         return "USD"
     if "millones de pesos" in lower:
         return "millones de pesos"
+    if "porcentaje del pib" in lower or "% del pib" in lower:
+        return "% del PIB"
     return ""
 
 
@@ -206,11 +208,28 @@ def _pick_level_target_series(
                 return s
 
     # 6. PIB total (nominal / "a cuánto asciende").
+    #    Reconoce el agregado, incluyendo la serie de precios corrientes
+    #    ("PIB a precios corrientes") y el volumen encadenado ("PIB volumen…").
+    #    _filter_series_by_entities ya dejó solo la serie del price/seasonality
+    #    pedido, por lo que "pib …" no es ambiguo entre co/enc.
     if "pib" in text_norm or indicator_ent == "pib":
         for s in series_list:
             st = _norm(s.get("short_title"))
-            if st == "pib" or st.startswith("producto interno bruto"):
+            if st == "pib" or st.startswith("producto interno bruto") or st.startswith("pib "):
                 return s
+
+    # 7. Agregado por descarte: en un cuadro NO desglosado por actividad
+    #    (has_activity=0), si el filtrado dejó exactamente UNA serie y la
+    #    consulta es de PIB, esa serie ES el nivel objetivo. Cubre cuadros
+    #    regionales cuya serie se titula por región (p.ej. "Región de Atacama").
+    classification = observations.get("classification")
+    has_activity = (classification or {}).get("has_activity") if isinstance(classification, dict) else None
+    if (
+        len(series_list) == 1
+        and has_activity == 0
+        and ("pib" in text_norm or indicator_ent == "pib")
+    ):
+        return series_list[0]
 
     return None
 

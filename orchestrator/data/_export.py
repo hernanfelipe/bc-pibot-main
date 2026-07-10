@@ -418,6 +418,8 @@ def _build_filtered_source_url(
     price_ent = str(entities_ctx.get("price_ent") or entities_ctx.get("price") or "").strip().lower()
     question_text = str(entities_ctx.get("question") or "").strip().lower()
 
+    region_ent = str(entities_ctx.get("region_ent") or "").strip().lower()
+
     is_per_capita_query = indicator_ent == "pib_per_capita" or activity_ent == "per_capita"
     is_current_prices_query = price_ent == "co" or (
         "precios corrientes" in question_text
@@ -425,9 +427,21 @@ def _build_filtered_source_url(
         or "a cuanto asciende el pib" in question_text
         or bool(re.search(r"\bnominal(?:es)?\b", question_text))
     )
+    # PIB regional de nivel: el cuadro regional es encadenado (no nominal), por lo
+    # que no cae en is_current_prices; pero calc_mode='original' lo fija Rule09
+    # solo para consultas de nivel explícitas (las variacionales pasan a yoy vía
+    # Rule14), así que 'original' + PIB + región ⇒ serie original (NONE).
+    is_regional_pib_level = (
+        calc_mode_for_url == "original" and indicator_ent == "pib" and bool(region_ent)
+    )
+    # Ahorro externo (nivel en pesos o % del PIB) es un indicador propio cuyo
+    # valor pedido es la serie original: default de cálculo NONE (Opción A).
+    is_ahorro_externo = indicator_ent in ("ahorro_externo", "ahorro_externo_pib")
 
-    # Nivel nominal o per cápita → serie original (sin YTYPCT aplicado sobre el valor).
-    if calc_mode_for_url == "original" and (is_per_capita_query or is_current_prices_query):
+    # Nivel nominal, per cápita, PIB regional o ahorro externo → serie original.
+    if calc_mode_for_url == "original" and (
+        is_per_capita_query or is_current_prices_query or is_regional_pib_level or is_ahorro_externo
+    ):
         calc_mode_for_url = "none"
 
     # Cuadro de participación con consulta de nivel → serie original (sin variación del ratio).

@@ -374,8 +374,14 @@ def stream_data_response(
     effective_calc_mode = calc_mode_ctx
     if _is_participation_level_query(question, observations):
         effective_calc_mode = "share"
+    # En consultas del PRIMER dato (date_direction='earliest') NO se inyecta la
+    # instrucción genérica de métrica: su redacción de ejemplo ancla al "período
+    # analizado" reciente y compite con la regla de dato más antiguo, provocando
+    # que el LLM derive al último período (bug IMACEC desest. / PIB trimestral).
+    # La instrucción earliest ya define su propia métrica (pct/yoy) y período.
+    is_earliest_ctx = str(entities_ctx.get("date_direction") or "").strip().lower() == "earliest"
     strict_priority_instruction = _build_metric_priority_instruction(effective_calc_mode)
-    if strict_priority_instruction and not is_specific_contribution_query:
+    if strict_priority_instruction and not is_specific_contribution_query and not is_earliest_ctx:
         messages.append({"role": "system", "content": strict_priority_instruction})
     seasonality_strict_instruction = _build_seasonality_strict_instruction(
         entities_ctx=entities_ctx,

@@ -55,6 +55,7 @@ from orchestrator.normalizer._vocab import (
     FREQUENCY_TERMS,
     INVESTMENT_TERMS,
     MONTHS,
+    PER_CAPITA_TERMS,
     PRICE_TERMS,
     REGION_TERMS,
     SEASONALITY_TERMS,
@@ -132,7 +133,42 @@ def _activity_vocab(indicator: Optional[str], regional: bool = False) -> Dict[st
     """Selecciona el vocabulario de actividades según indicador y contexto regional."""
     if indicator == "pib":
         return ACTIVITY_TERMS_PIB_REGIONAL if regional else ACTIVITY_TERMS_PIB
+    # Una vez que el indicador ya es pib_per_capita, la única "actividad" válida
+    # es per_capita; reutilizamos el vocabulario PIB nacional (que la incluye).
+    if indicator == "pib_per_capita":
+        return ACTIVITY_TERMS_PIB
     return ACTIVITY_TERMS_IMACEC
+
+
+def _has_per_capita_signal(*raw_values: Optional[Union[str, List[str]]]) -> bool:
+    """``True`` si algún valor crudo contiene la señal *per cápita*.
+
+    Detección declarativa contra ``PER_CAPITA_TERMS`` (fuente única de verdad),
+    NO regex sobre el texto crudo. ``per cápita`` es un modificador de primera
+    clase del indicador (equivalente a seasonality/frequency) y su detección debe
+    ser independiente del contexto regional: la presencia de una región no debe
+    ocultarlo. Tiene prioridad sobre la región para la selección de cuadro.
+
+    Usa CONTENCIÓN (no solo ratio de string completo) porque el span crudo que
+    entrega el NER upstream a menudo incluye texto adyacente dentro del mismo
+    slot (p. ej. ``"per capita de atacama"`` o ``"pib per capita de atacama"``
+    cuando el modificador y la región quedan pegados en la misma entidad). Un
+    ratio de similitud sobre el string completo cae por debajo del umbral en
+    esos casos aunque la frase objetivo esté presente; la contención sigue
+    siendo 100% declarativa contra ``PER_CAPITA_TERMS``, solo cambia cómo se
+    compara el término contra el texto (substring en vez de ratio global).
+    """
+    vocab = {"per_capita": PER_CAPITA_TERMS}
+    for value in raw_values:
+        for token in _as_list(value):
+            if not token:
+                continue
+            token_norm = normalize_text(token)
+            if any(normalize_text(term) in token_norm for term in PER_CAPITA_TERMS):
+                return True
+            if best_vocab_key(token, vocab, threshold=0.75):
+                return True
+    return False
 
 
 def _is_regional_pib(
@@ -412,9 +448,15 @@ def normalize_ner_entities(
         activity_raw, norm_ind, calc_mode=calc_mode, region_value=norm_region,
     )
 
-    # Actividad per_capita → indicador pib_per_capita.
-    if norm_act == "per_capita":
+    # per cápita → indicador pib_per_capita (modificador de primera clase).
+    # Se detecta de forma agnóstica a la región: en contexto regional el
+    # vocabulario de actividades se restringe y ocultaría la señal, por lo que la
+    # promoción NO puede depender de que ``norm_act`` haya sobrevivido esa
+    # restricción. La señal per cápita tiene prioridad sobre la región para la
+    # selección de cuadro (nacional vs regional per cápita).
+    if norm_act == "per_capita" or _has_per_capita_signal(activity_raw, indicator_raw):
         norm_ind = "pib_per_capita"
+        norm_act = "per_capita"
 
     norm_period, fail_period = normalize_period(period_raw)
 
@@ -579,7 +621,9 @@ def normalize_entities(
             response["indicator"], response["frequency"] = ["pib"], ["q"]
         else:
             response["indicator"], response["frequency"] = ["imacec"], ["m"]
-    elif not raw_frequency and "pib" in response.get("indicator", []):
+    elif not raw_frequency and "pib" in response.get("indicator", []) and req_norm != "earliest":
+        # Para consultas "earliest" no se inyecta la frecuencia por defecto;
+        # Rule13._apply_earliest_defaults fija la frecuencia correcta (anual).
         response["frequency"] = [inferred_freq or "q"]
     elif not raw_frequency and "imacec" in response.get("indicator", []):
         response["frequency"] = [inferred_freq or "m"]
@@ -606,9 +650,40 @@ def normalize_entities(
                 normed_acts.append(a)
         response["activity"] = normed_acts
 
-    # ── Paso 4b: per_capita → indicador pib_per_capita ──────────────────────
-    if "per_capita" in (response.get("activity") or []):
+    # ── Paso 4b: per cápita → indicador pib_per_capita ──────────────────────
+    # Modificador de primera clase con prioridad sobre la región: se detecta de
+    # forma agnóstica a la región (declarativo vs PER_CAPITA_TERMS), de modo que
+    # la restricción del vocabulario regional en el Paso 4 no pueda ocultarlo.
+    if (
+        "per_capita" in (response.get("activity") or [])
+        or _has_per_capita_signal(entities.get("activity"), entities.get("indicator"))
+    ):
         response["indicator"] = ["pib_per_capita"]
+        if "per_capita" not in (response.get("activity") or []):
+            response["activity"] = ["per_capita"]
+        # Los cuadros de PIB per cápita (nacional y regional) son SOLO anuales.
+        # Si la frecuencia no fue explícita, el paso anterior pudo haber fijado
+        # 'q' asumiendo un PIB regional genérico (antes de saber que era per
+        # cápita); esa suposición ya no aplica una vez promovido el indicador.
+        if not has_explicit_freq:
+            response["frequency"] = ["a"]
+
+    # ── Paso 4c: ahorro externo → indicador propio ──────────────────────────
+    # El clasificador tagea "ahorro externo" como INVESTMENT (no como indicador),
+    # y el Paso 1/3 lo colapsa a indicator=pib por la regla "hay investment →
+    # PIB", enrutándolo al cuadro de Gasto del PIB (bug: devolvía el PIB nominal).
+    # "ahorro externo" es un indicador propio (cuadro CCNN2018_M3), así que se
+    # promueve de forma declarativa a partir de la entidad investment del NER,
+    # con prioridad sobre el default investment→pib.
+    #   - "…en términos del PIB": el NER co-emite indicator=pib junto al
+    #     investment; esa co-ocurrencia selecciona la serie de porcentaje del PIB
+    #     (indicador ahorro_externo_pib). Es declarativo (entidad del clasificador),
+    #     no regex sobre el texto.
+    if "ahorro_externo" in (response.get("investment") or []):
+        en_terminos_del_pib = str(raw_indicator or "").strip() != "" and normalize_indicator(
+            raw_indicator, None
+        ) == "pib"
+        response["indicator"] = ["ahorro_externo_pib" if en_terminos_del_pib else "ahorro_externo"]
 
     # ── Paso 5: ajuste final de frequency ───────────────────────────────────
     has_year_only_point = any(is_year_only_ref(r) for r in period_raw if r)

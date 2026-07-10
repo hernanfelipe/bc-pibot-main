@@ -59,6 +59,14 @@ class Rule09_NivelesNominales:
     def assign_price(cls, ent: ResolvedEntities) -> None:
         q = _ensure_text(ent.question).strip().lower()
 
+        # Contexto regional según los heads del clasificador (declarativo, sin
+        # regex sobre el texto). El PIB regional NO tiene cuadro nominal (solo
+        # encadenado), por lo que forzar price='co' dejaría la búsqueda sin match.
+        regional_ctx = (
+            str(ent.region_cls or "").strip().lower() in ("specific", "general")
+            or bool(str(ent.region_ent or "").strip())
+        )
+
         # Desambiguación anual: "crecimiento de la economía" con mención de
         # años (explícita o relativa) siempre debe resolver a PIB, no IMACEC.
         if cls.ECONOMY_GROWTH_RE.search(q) and cls.YEAR_WORD_RE.search(q):
@@ -93,6 +101,20 @@ class Rule09_NivelesNominales:
 
         # 2) Nominal / precios corrientes y consultas "PIB real".
         if cls.NOMINAL_RE.search(q) or cls.PIB_REAL_RE.search(q):
+            # PIB regional nominal no existe como cuadro → nivel de la serie
+            # regional (encadenada) con serie original (cbCalculo=NONE).
+            if regional_ctx and not cls.PIB_REAL_RE.search(q):
+                ent.price = "enc"
+                # 'original' gana sobre el default yoy, pero NO sobre señales de
+                # cálculo específicas ya resueltas (prev_period por desestacionali-
+                # zación, contribution, share).
+                if str(ent.calc_mode_cls or "").strip().lower() not in (
+                    "prev_period", "contribution", "share",
+                ):
+                    ent.calc_mode_cls = "original"
+                _trace(ent, cls.CAT, "assign_price",
+                       "price=enc + calc_mode=original (nominal regional sin cuadro nominal)")
+                return
             ent.price = "co"
             ent.price_ent = "co"
             if cls.PIB_REAL_RE.search(q):
@@ -112,8 +134,18 @@ class Rule09_NivelesNominales:
 
         # 3) Consulta de nivel explícita.
         if cls.LEVEL_RE.search(q):
-            ent.price = "co"
-            _trace(ent, cls.CAT, "assign_price", "price=co (default level query)")
+            # Regional: usar encadenado (no hay cuadro regional nominal).
+            ent.price = "enc" if regional_ctx else "co"
+            # NIVEL explícito → serie original (cbCalculo=NONE); gana sobre el
+            # default global yoy PERO respeta señales de cálculo específicas ya
+            # resueltas (prev_period por desestacionalización, contribution, share).
+            # Rule14 respeta 'original' cuando hay hint de nivel.
+            if str(ent.calc_mode_cls or "").strip().lower() not in (
+                "prev_period", "contribution", "share",
+            ):
+                ent.calc_mode_cls = "original"
+            _trace(ent, cls.CAT, "assign_price",
+                   f"price={ent.price} + calc_mode={ent.calc_mode_cls} (level query, regional={regional_ctx})")
             return
 
         # 4) Fallback general.

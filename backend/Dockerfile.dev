@@ -1,0 +1,50 @@
+# ── Dockerfile.dev ────────────────────────────────────────────────────────────
+# Build rápido para desarrollo: sin stage de ingest.
+# El data_store se monta como volumen desde el host (ver docker-compose.yml).
+#
+# Rebuild:  docker-compose build backend   (~1-2 min)
+# Para actualizar datos usar backend/Dockerfile (ingest completo ~20 min).
+# ──────────────────────────────────────────────────────────────────────────────
+
+# ---------- stage 1: build ----------
+FROM python:3.12-slim AS builder
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir uv
+
+COPY backend/requirements.txt ./requirements.txt
+RUN uv pip install --system --no-cache -r requirements.txt
+
+# ---------- stage 2: runtime ----------
+FROM python:3.12-slim AS runtime
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libpq5 \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+COPY --from=builder /usr/local/bin /usr/local/bin
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+COPY config.py registry.py ./
+COPY backend/ ./backend/
+COPY orchestrator/ ./orchestrator/
+COPY rules/ ./rules/
+COPY usrfb/ ./usrfb/
+
+# Directorio vacío: sobreescrito por el volume mount del compose
+RUN mkdir -p /app/orchestrator/memory/data_store /app/logs
+
+EXPOSE ${BACKEND_PORT:-8512}
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+    CMD curl -f http://localhost:${BACKEND_PORT:-8512}/api/health || exit 1
+
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${BACKEND_PORT:-8512}"]

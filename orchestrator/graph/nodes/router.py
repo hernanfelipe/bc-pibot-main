@@ -20,6 +20,15 @@ calculan en paralelo en el nodo classify; aquí solo se interpretan.
 Propiedad de seguridad: score bajo o ausente en cualquier decisión termina
 en fallback/out_of_scope — nunca continúa árbol abajo. Llegar a data/rag
 exige ganar las tres decisiones con confianza.
+
+Override declarativo "primer dato" (req_form=earliest): las consultas por el
+PRIMER valor de PIB/IMACEC deben resolverse en DATA, no en RAG. El head
+``req_form`` del clasificador es muy confiable, pero la cabeza ``metodologia``
+puede ganar el desempate y mandar "primer PIB/IMACEC" a RAG. Cuando eso pasa
+(``decision=="rag"``) reenrutamos a data leyendo la ENTIDAD ``req_form`` +
+``indicator`` (declarativo, sin regex sobre el texto). El override SOLO actúa
+dentro de scope (rag implica macro y scope superados): nunca rescata un
+chitchat ni un out_of_scope.
 """
 
 from __future__ import annotations
@@ -181,6 +190,22 @@ def _is_empty_value(value: Any) -> bool:
     return False
 
 
+def _extract_req_form_label(classification: Any) -> str:
+    """Label de la cabeza ``req_form`` (dict con 'label' o str), en minúsculas."""
+    raw = getattr(classification, "req_form", None)
+    if isinstance(raw, dict):
+        raw = raw.get("label")
+    return str(raw or "").strip().lower()
+
+
+def _first_indicator(normalized: Dict[str, Any]) -> str:
+    """Primer indicador no vacío del NER normalizado (lista o escalar)."""
+    value = normalized.get("indicator")
+    if isinstance(value, (list, tuple)):
+        value = next((v for v in value if v), None)
+    return str(value or "").strip().lower()
+
+
 def make_router_node():
     def router_node(state: AgentState) -> AgentState:
         question = state.get("question", "")
@@ -202,6 +227,25 @@ def make_router_node():
         normalized: Dict[str, Any] = {}
         if classification is not None and isinstance(getattr(classification, "normalized", None), dict):
             normalized = classification.normalized
+
+        # --- Override determinístico "primer dato" (req_form=earliest) ---------
+        # Reenruta a DATA las consultas por el primer PIB/IMACEC que la cabeza
+        # metodología mandaría a RAG. Declarativo sobre las entidades req_form +
+        # indicator; seguro por construcción (solo dispara si decision=="rag",
+        # que implica macro y scope superados). Ver docstring del módulo.
+        if decision == "rag":
+            req_form_label = _extract_req_form_label(classification)
+            indicator_label = _first_indicator(normalized)
+            if req_form_label == "earliest" and indicator_label in ("pib", "imacec"):
+                logger.info(
+                    "[ROUTER_NODE] Earliest override: rag->data "
+                    "(req_form=earliest, indicator=%s) | question=%r",
+                    indicator_label, question[:120],
+                )
+                decision = "data"
+                intent_label = "value"
+                calendar_intent = False
+                reason = f"{reason} + earliest_override(indicator={indicator_label})"
 
         entities = _clone_entities(state.get("entities"))
         primary_entity = _ensure_entity_slot(entities, 0)
