@@ -3,6 +3,8 @@ import types
 import pytest
 
 from orchestrator.classifier import classifier_agent as ca
+# La normalización ya no vive en el clasificador: es responsabilidad del nodo data.
+from orchestrator.graph.nodes.data import normalize_classification
 
 
 def test_predict_raw_uses_interpretation(monkeypatch):
@@ -25,15 +27,24 @@ def test_predict_raw_uses_interpretation(monkeypatch):
 
     assert result.predict_raw["text"] == predict_response["text"]
     assert result.predict_raw["interpretation"]["text"] == predict_response["interpretation"]["text"]
-    assert result.words == predict_response["interpretation"]["words"]
-    assert result.slot_tags == predict_response["interpretation"]["slot_tags"]
-    assert result.entities["indicator"] == ["imacec"]
-    # Tras el refactor el clasificador ya NO muta las entidades crudas; el default
-    # de frecuencia para IMACEC (→ 'm') se aplica downstream en normalize_entities,
-    # por lo que vive en result.normalized, no en result.entities.
-    assert result.normalized["frequency"] == ["m"]
+    # words/slot_tags ya no son campos del ClassificationResult: viven solo en
+    # el payload crudo (predict_raw.interpretation).
+    assert result.predict_raw["interpretation"]["words"] == predict_response["interpretation"]["words"]
+    assert result.predict_raw["interpretation"]["slot_tags"] == predict_response["interpretation"]["slot_tags"]
+    assert result.series.entities.raw["indicator"] == ["imacec"]
+    # El clasificador solo trae y guarda el payload crudo: entities.normalized
+    # queda vacío y predict_raw sin entities_normalized hasta que el nodo data
+    # invoque normalize_classification.
+    assert result.series.entities.normalized == {}
+    assert "entities_normalized" not in result.predict_raw["interpretation"]
+
+    normalized = normalize_classification(result)
+
+    # El default de frecuencia para IMACEC (→ 'm') se aplica al normalizar
+    # (downstream, en el nodo data), no sobre entities.raw.
+    assert normalized is result.series.entities.normalized
+    assert result.series.entities.normalized["frequency"] == ["m"]
     assert result.predict_raw["interpretation"]["entities_normalized"]["indicator"] == ["imacec"]
-    assert result.text == "interp-text"
 
 
 def test_macro_zero_from_intent_api_is_not_overwritten_by_routing(monkeypatch):
@@ -56,8 +67,11 @@ def test_macro_zero_from_intent_api_is_not_overwritten_by_routing(monkeypatch):
 
     result = ca._classify_via_predict_api("q")
 
-    assert result.macro == 1
-    assert result.intent == "value"
+    # El bloque routing crudo (incluye entradas legacy intent/context) se
+    # preserva en routing.raw; el intent/macro definitivos los deriva el nodo
+    # router desde routing.scores.
+    assert result.routing.raw["macro"]["label"] == 1
+    assert result.routing.raw["intent"]["label"] == "value"
 
 
 def test_keeps_other_when_intent_api_says_other_even_with_predict_value(monkeypatch):
@@ -88,10 +102,13 @@ def test_keeps_other_when_intent_api_says_other_even_with_predict_value(monkeypa
 
     result = ca._classify_via_predict_api("q")
 
-    assert result.intent == "value"
-    assert result.macro == 1
-    assert result.req_form == "latest"
-    assert result.calc_mode == "prev_period"
+    assert result.routing.raw["intent"]["label"] == "value"
+    assert result.routing.raw["macro"]["label"] == 1
+    assert result.series.req_form.label == "latest"
+    assert result.series.calc_mode.label == "prev_period"
+    # Cada head conserva su propia confianza (antes calc_mode/req_form la perdían).
+    assert result.series.calc_mode.confidence == pytest.approx(0.99)
+    assert result.series.req_form.confidence == pytest.approx(0.88)
 
 
 def test_non_value_intent_keeps_empty_indicator_when_frequency_missing(monkeypatch):
@@ -122,9 +139,9 @@ def test_non_value_intent_keeps_empty_indicator_when_frequency_missing(monkeypat
 
     result = ca._classify_via_predict_api("q")
 
-    assert result.intent == "methodology"
-    assert result.entities["indicator"] == []
-    assert result.entities["frequency"] == []
+    assert result.routing.raw["intent"]["label"] == "methodology"
+    assert result.series.entities.raw["indicator"] == []
+    assert result.series.entities.raw["frequency"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +174,7 @@ def test_router_scores_from_routing_tree_floats(monkeypatch):
             },
         },
     )
-    assert result.router_scores == {
+    assert result.routing.scores == {
         "macro": 0.95,
         "scope": 0.9,
         "data": 0.8,
@@ -182,7 +199,7 @@ def test_router_scores_from_routing_label_confidence(monkeypatch):
             },
         },
     )
-    scores = result.router_scores
+    scores = result.routing.scores
     assert scores["macro"] == pytest.approx(0.96)
     assert scores["scope"] == pytest.approx(0.99)
     assert scores["data"] == pytest.approx(0.9)
@@ -210,11 +227,11 @@ def test_router_scores_confident_negative_scope_stays_low(monkeypatch):
             },
         },
     )
-    assert result.router_scores["scope"] == pytest.approx(0.0003)
+    assert result.routing.scores["scope"] == pytest.approx(0.0003)
 
     from orchestrator.graph.nodes.router import resolve_tree_route
 
-    decision, _reason, _calendar, label, case = resolve_tree_route(result.router_scores)
+    decision, _reason, _calendar, label, case = resolve_tree_route(result.routing.scores)
     assert decision == "out_of_scope"
     assert case == "econ_out_of_scope"
 
@@ -229,7 +246,7 @@ def test_router_scores_routing_tree_preferred_over_routing(monkeypatch):
             "routing": {"macro": {"label": 0, "confidence": 0.9}},
         },
     )
-    assert result.router_scores["macro"] == pytest.approx(0.9)
+    assert result.routing.scores["macro"] == pytest.approx(0.9)
 
 
 def test_router_scores_ignore_legacy_routing_entries(monkeypatch):
@@ -246,7 +263,7 @@ def test_router_scores_ignore_legacy_routing_entries(monkeypatch):
             },
         },
     )
-    assert result.router_scores == {"macro": pytest.approx(0.95)}
+    assert result.routing.scores == {"macro": pytest.approx(0.95)}
 
 
 def test_router_scores_absent_when_no_routing_blocks(monkeypatch):
@@ -254,7 +271,7 @@ def test_router_scores_absent_when_no_routing_blocks(monkeypatch):
         monkeypatch,
         {"text": "q", "interpretation": {"entities": {}}},
     )
-    assert result.router_scores is None
+    assert result.routing.scores is None
 
 
 def test_req_form_point_is_coerced_to_range_when_period_spans_multiple_quarters(monkeypatch):
@@ -286,4 +303,12 @@ def test_req_form_point_is_coerced_to_range_when_period_spans_multiple_quarters(
 
     result = ca._classify_via_predict_api("q")
 
-    assert result.req_form == "range"
+    # Al clasificar se conserva el label crudo de la API; la coerción
+    # point→range corre al normalizar (nodo data).
+    assert result.series.req_form.label == "point"
+
+    normalize_classification(result)
+
+    assert result.series.req_form.label == "range"
+    # La coerción conserva la confianza reportada por el modelo.
+    assert result.series.req_form.confidence == pytest.approx(0.88)

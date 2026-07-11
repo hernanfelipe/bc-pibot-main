@@ -69,21 +69,36 @@ def _safe_json(data: Any) -> str:
 def _extract_classification_payload(classification: Any) -> Dict[str, Any]:
     if classification is None:
         return {}
+    predict_raw = getattr(classification, "predict_raw", None)
+    predict_raw = predict_raw if isinstance(predict_raw, dict) else {}
+    interpretation = predict_raw.get("interpretation")
+    interpretation = interpretation if isinstance(interpretation, dict) else {}
+    routing = getattr(classification, "routing", None)
+    series = getattr(classification, "series", None)
+    entity_signals = getattr(series, "entities", None)
+
+    def _head(name: str) -> Any:
+        head = getattr(series, name, None)
+        if head is None:
+            return None
+        return {
+            "label": getattr(head, "label", None),
+            "confidence": getattr(head, "confidence", None),
+        }
+
     return {
-        "intent": getattr(classification, "intent", None),
-        "confidence": getattr(classification, "confidence", None),
-        "entities": getattr(classification, "entities", None),
-        "normalized": getattr(classification, "normalized", None),
-        "macro": getattr(classification, "macro", None),
-        "context": getattr(classification, "context", None),
-        "calc_mode": getattr(classification, "calc_mode", None),
-        "activity": getattr(classification, "activity", None),
-        "region": getattr(classification, "region", None),
-        "investment": getattr(classification, "investment", None),
-        "req_form": getattr(classification, "req_form", None),
-        "words": getattr(classification, "words", None),
-        "slot_tags": getattr(classification, "slot_tags", None),
-        "predict_raw": getattr(classification, "predict_raw", None),
+        "entities": getattr(entity_signals, "raw", None),
+        "normalized": getattr(entity_signals, "normalized", None),
+        "router_scores": getattr(routing, "scores", None),
+        "routing": getattr(routing, "raw", None),
+        "calc_mode": _head("calc_mode"),
+        "activity": _head("activity"),
+        "region": _head("region"),
+        "investment": _head("investment"),
+        "req_form": _head("req_form"),
+        "words": interpretation.get("words"),
+        "slot_tags": interpretation.get("slot_tags"),
+        "predict_raw": predict_raw or None,
     }
 
 

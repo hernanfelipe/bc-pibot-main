@@ -7,24 +7,30 @@ grafo (y, aguas abajo, al `router` de árbol). La clasificación se realiza
 con un modelo local.
 
 ## Archivos
-- `classifier_agent.py`: punto de entrada. Llama a `PREDICT_URL`, recompone las
-  entidades normalizadas con `orchestrator/normalizer/normalizer.py` y construye
-  `ClassificationResult` + `intent_info`.
-- `intent_store.py`: persistencia de decisiones de intent por sesión
-  (`intent_raw` / `predict_raw` por turno), consultada en follow-ups.
-- `intent_memory.py`: caché ligero en memoria de las últimas decisiones por
-  sesión.
+- `models.py`: las dataclasses del contrato tipado (`ClassificationResult`,
+  `RoutingSignals`, `SeriesSignals`, `EntitySignals`, `HeadPrediction`) que
+  consumen los nodos del grafo.
+- `classifier_agent.py`: punto de entrada. Llama a `PREDICT_URL`, parsea el
+  payload crudo a `ClassificationResult` (heads tipados + scores de ruteo +
+  NER crudo) y construye el `intent_info` serializable. **No normaliza**: eso
+  corre en el nodo data (`orchestrator/graph/nodes/data.py::normalize_classification`).
 - `__init__.py`: reexporta la API pública de la capa.
 
+(El antiguo `intent_store.py` — telemetría de intents por turno en PG/Redis —
+fue eliminado: grababa `intent="unknown"` por turno y su único camino de
+lectura estaba muerto. Si la fase 2 de followup necesita historial de
+intents, se rediseñará grabando el intent resuelto por el router.)
+
 ## Flujo resumido
-1. `classify_question_with_history(question, history)` arma `history_text` y
-   delega en `_classify_via_predict_api(question)`.
+1. `classify_question(question)` delega en `_classify_via_predict_api(question)`.
+   El historial conversacional no participa en la clasificación.
 2. `_classify_via_predict_api` hace `POST PREDICT_URL {"text": question}` y parsea
-   la respuesta (`routing` + `interpretation`).
-3. Se recomputan las entidades con `normalize_entities(...)` y se ajustan
-   `req_form` y las clases `specific` (`coerce_req_form_from_period_and_frequency`,
-   `coerce_specific_class_labels`).
-4. Se devuelve `ClassificationResult` (tipado) + `history_text`.
+   la respuesta (`routing` + `interpretation`) sin normalizar nada.
+3. Se devuelve `ClassificationResult` (tipado, con señales crudas). La
+   normalización de entidades y la coerción de `req_form` corren recién en el
+   nodo data; las clases `specific` (activity/region/investment) con entidad
+   vacía las maneja el mismo nodo con las instrucciones prevalidadas de
+   `orchestrator/data/_instructions.py`.
 5. `build_intent_info(result)` empaqueta el dict que consumen el nodo `intent`
    y los prompts de datos/RAG.
 
@@ -67,10 +73,11 @@ Son las **5 cabezas binarias del setfit** (`macro`, `scope`, `data`,
 `metodologia`, `calendario`), cada una `{label: 0|1, confidence}`.
 `_extract_router_scores` las convierte a **P(clase 1)** — la confianza es del
 label predicho, así que `score = confidence si label==1, si no 1-confidence` —
-y las materializa en `classification.router_scores`. También se acepta el
-bloque alternativo `routing_tree` (`{head: float}` con P(clase 1) directo),
-con preferencia si viene; entradas legacy de `routing` que no son cabezas
-(`intent`/`context` con labels string) se ignoran.
+y las materializa en `classification.routing.scores` (el bloque crudo queda en
+`classification.routing.raw`). También se acepta el bloque alternativo
+`routing_tree` (`{head: float}` con P(clase 1) directo), con preferencia si
+viene; entradas legacy de `routing` que no son cabezas (`intent`/`context` con
+labels string) se ignoran.
 
 El nodo `router` ([`router.py`](../graph/nodes/router.py)) lee esos scores con
 `resolve_tree_route` (árbol jerárquico con umbrales `ROUTER_TAU_*`) y decide
@@ -79,13 +86,25 @@ Scores ausentes o inválidos ⇒ fallback seguro con log de error.
 
 ### 2) `interpretation` — señales para el nodo DATA
 Se guarda completo en `classification.predict_raw` / `intent_info["predict_raw"]`
-y se exponen atajos:
-- `classification.calc_mode`, `.activity`, `.region`, `.investment`, `.req_form`
-- `classification.normalized` / `intent_info["normalized"]` (incluye `entities_normalized`)
+y se tipan atajos en `classification.series` (`SeriesSignals`):
+- `series.calc_mode`, `.activity`, `.region`, `.investment`, `.req_form` —
+  cada uno un `HeadPrediction(label, confidence)`: **cada head conserva su
+  propia confianza** (el nodo data aplica el umbral 0.65 a
+  activity/region/investment). No hay head `intent`: la intención la decide
+  el árbol del router sobre `routing.scores`.
+- `series.entities` (`EntitySignals`): `raw` (NER crudo, única fuente al
+  clasificar) y `normalized` (vacío hasta que corra la normalización) —
+  también parametrizan la serie.
 
-El nodo `data` ([`data.py`](../graph/nodes/data.py)) construye `ResolvedEntities`
-desde `interpretation.entities_normalized` y aplica las reglas de negocio
-(`apply_business_rules`).
+**El clasificador NO normaliza**: solo trae los datos de la API y los guarda
+en `ClassificationResult`. La normalización (`normalize_classification`,
+definida en el propio nodo `data`: `normalize_entities` + coerción
+point→range de `req_form`) corre recién en
+[`data.py`](../graph/nodes/data.py), que llena
+`series.entities.normalized`, publica `interpretation.entities_normalized` en
+`predict_raw`, construye `ResolvedEntities` y aplica las reglas de negocio
+(`apply_business_rules`). Las rutas rag/fallback trabajan con las señales
+crudas.
 
 ### 3) Patrón recomendado de consumo en nodos
 
@@ -93,25 +112,30 @@ desde `interpretation.entities_normalized` y aplica las reglas de negocio
 classification = state.get("classification")
 intent_info = state.get("intent_info") or {}
 
+# Atajos tipados (preferir):
+scores = classification.routing.scores          # ruteo (árbol)
+calc_mode = classification.series.calc_mode     # HeadPrediction(label, confidence)
+raw_entities = classification.series.entities.raw
+# Solo poblado después de que el nodo data invoque normalize_classification:
+normalized = classification.series.entities.normalized
+
+# Payload crudo (trazabilidad / instrucciones prevalidadas):
 predict_raw = getattr(classification, "predict_raw", None) or intent_info.get("predict_raw") or {}
 payload_root = predict_raw.get("interpretation") if isinstance(predict_raw.get("interpretation"), dict) else predict_raw
-
-predict_intents = payload_root.get("intents") or {}
 entities_normalized = payload_root.get("entities_normalized") or {}
-
-intent_raw = getattr(classification, "intent_raw", None) or intent_info.get("intent_raw") or {}
-routing = intent_raw.get("routing") or {}
+routing_raw = getattr(getattr(classification, "routing", None), "raw", None) or {}
 ```
 
 Regla operativa:
-- Usa `classification.router_scores` (derivado de `routing`) para decidir
-  **ruteo** — el árbol vive en `graph/nodes/router.py`.
-- Usa `interpretation.intents` + `entities_normalized` para parametrizar el
-  nodo **data** (calc mode, req form, actividad, etc.).
+- Usa `classification.routing.scores` para decidir **ruteo** — el árbol vive
+  en `graph/nodes/router.py`.
+- Usa `classification.series` (heads tipados + `entities`/`normalized`) para
+  parametrizar el nodo **data** (calc mode, req form, actividad, etc.).
 
 ## Buenas prácticas
-- Cuando añadas campos a `ClassificationResult`, actualiza la dataclass, el
-  parseo en `_classify_via_predict_api` y los tests que mockean `PREDICT_URL`.
+- Cuando añadas campos a `ClassificationResult`, actualiza la dataclass en
+  `models.py`, el parseo en `_classify_via_predict_api` y los tests que
+  mockean `PREDICT_URL`.
 - Usa el logging `[CLASSIFIER_API] ...` / `[PREDICT_API] ...` para auditar la
   respuesta del servicio.
 - Ajusta el timeout con `PREDICT_TIMEOUT_SECONDS` (default 10s).
@@ -119,7 +143,6 @@ Regla operativa:
 ## Testing y validación
 - `pytest tests/test_classifier_agent.py`
 - `pytest tests/test_tree_router.py`
-- `pytest tests/test_intent_store_pg.py`
 
 ## Documentación relacionada
 - [README del orquestador](../README.md)

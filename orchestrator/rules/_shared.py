@@ -62,26 +62,18 @@ class ResolvedEntities:
     # ------------------------------------------------------------------
     # intent_cls
     # ------------------------------------------------------------------
-    # Etiqueta del head ``intent`` del clasificador (uvicorn /predict →
-    # ``ClassificationResult.intent``). Valores típicos:
-    #   - "value"      → consulta por el NIVEL/MONTO de la serie
-    #                    (ej. "cuál es el valor del IMACEC", "monto del PIB")
-    #   - "variation"  → consulta por una variación (yoy/pct/aceleración)
-    #   - "share"      → consulta por participación (% sobre el PIB)
-    #   - "contribution" / "rank" / "extrema" / "metadata" → otros tipos
+    # SIN FUENTE desde la API 1.1.0: el head fino ``intent``
+    # (value/variation/share/...) existía en la API vieja (``routing.intent``)
+    # pero el contrato actual solo expone las 5 cabezas binarias de ruteo —
+    # la intención de la consulta la decide el árbol del router sobre
+    # ``RoutingSignals.scores``. ``data_node`` ya no lo setea, así que siempre
+    # es ``None`` y ``orchestrator/data/_instructions.py::_is_level_only_query``
+    # decide "nivel vs variación" con su fallback léxico (pasos 1/3/5).
     #
-    # Se propaga desde ``data_node`` (orchestrator/graph/nodes/data.py)
-    # leyendo ``classification.intent`` y se consume en
-    # ``orchestrator/data/_instructions.py::_is_level_only_query`` para decidir
-    # de forma SEMÁNTICA (no léxica) si la pregunta es de nivel.
-    # Antes de este campo la decisión dependía de regex sobre el texto crudo,
-    # lo que generaba falsos negativos con paráfrasis ("cifra", "monto",
-    # "cuánto fue", "dame el ..."). El head ``intent`` cubre esas paráfrasis
-    # con confianza > 0.99 según los reportes del clasificador.
-    #
-    # Default ``None`` para compatibilidad: si el campo no se setea (p. ej.
-    # tests que construyen ResolvedEntities a mano), el comportamiento
-    # vuelve al fallback léxico previo.
+    # El campo y los checks semánticos de ``_is_level_only_query`` se conservan
+    # como punto de enganche: si intent-api vuelve a exponer un head fino (lo
+    # natural sería en ``interpretation.intents``), basta volver a poblar
+    # ``intent_cls`` en data.py.
     intent_cls: Any = None
 
     price: Optional[str] = None

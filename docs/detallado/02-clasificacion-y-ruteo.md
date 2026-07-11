@@ -3,7 +3,7 @@
 > Parte de la [documentación detallada de PIBot](README.md).
 > Anterior: [01 · Grafo LangGraph](01-grafo-langgraph.md) · Siguiente: [03 · Reglas de negocio](03-reglas-de-negocio.md)
 
-Este documento explica cómo PIBot entiende una pregunta y decide por qué rama del grafo responderla. Cubre el nodo `classify` (llamada al microservicio clasificador + normalización de entidades) y el nodo `router`, que implementa el **árbol de decisión** sobre los scores de las 5 cabezas binarias del clasificador setfit.
+Este documento explica cómo PIBot entiende una pregunta y decide por qué rama del grafo responderla. Cubre el nodo `classify` (trae la predicción del microservicio clasificador y la guarda **cruda** en `ClassificationResult`) y el nodo `router`, que implementa el **árbol de decisión** sobre los scores de las 5 cabezas binarias del clasificador setfit. La **normalización de entidades NO ocurre aquí**: corre recién en el nodo DATA (`normalize_classification`), ver §2.
 
 > **Cambio de arquitectura (2026-07):** el antiguo nodo `intent` — con sus gates
 > regex (`RuleGreeting`, `Rule05_FueraDeAlcance`, `Rule06_Calendario`, override
@@ -18,7 +18,6 @@ Este documento explica cómo PIBot entiende una pregunta y decide por qué rama 
 | `orchestrator/graph/nodes/classify.py` | Nodo classify + registro en intent store |
 | `orchestrator/classifier/classifier_agent.py` | Cliente del microservicio `PREDICT_URL`, `ClassificationResult` (+ `router_scores`) |
 | `orchestrator/graph/nodes/router.py` | **Árbol de decisión**: `resolve_tree_route` + `make_router_node` |
-| `orchestrator/classifier/intent_store.py` / `intent_memory.py` | Persistencia de intents por turno |
 | `orchestrator/normalizer/normalizer.py` (+ `_vocab.py`, `_text.py`, `_period.py`) | Normalización de entidades |
 | `orchestrator/graph/nodes/ingest.py` | Nodo ingest (sesión + memoria) |
 
@@ -50,7 +49,7 @@ PIBot **no clasifica localmente**: los modelos viven en un microservicio aparte 
       "req_form":   { "label": "range",    "confidence": 0.99 }
     },
     "entities":            { "indicator": ["pib"], "period": ["2024"] },
-    "entities_normalized": { "...": "recomputado localmente, ver §2" }
+    "entities_normalized": { "...": "lo publica el nodo DATA al normalizar, ver §2" }
   }
 }
 ```
@@ -71,17 +70,17 @@ Semántica de cada *head*:
 
 Los scores se convierten a **P(clase 1)** con `_extract_router_scores` + `_coerce_router_score` y se materializan en `ClassificationResult.router_scores`. La conversión es **label-aware**: `confidence` es la confianza del label *predicho*, así que `score = confidence si label==1, si no 1-confidence` — coercer la confianza cruda invertiría los rechazos confiados (p. ej. "dólar" con `scope={label:0, confidence:0.9997}` necesita score ≈ 0.0003, no 0.9997, para que el gate lo bloquee). También se acepta el bloque alternativo `routing_tree` (`{head: float}` con P(clase 1) directo o `{"score"|"prob": x}`), con preferencia sobre `routing`; las entradas legacy de `routing` que no son cabezas (`intent`, `context`, con labels string) se ignoran. Si la respuesta **no trae** cabezas de ruteo, el router lo loguea como error y rutea a **fallback** (default seguro; nunca crashea).
 
-El resto del resultado se materializa en la misma dataclass `ClassificationResult`, que guarda los atajos planos (`calc_mode`, `activity`, …) y el payload completo `predict_raw = {..., "interpretation": {..., "entities", "entities_normalized"}}` — autoritativo para **parametrizar el nodo DATA**.
+El resto del resultado se materializa en `ClassificationResult`, dividido en `routing` (`RoutingSignals`: scores del árbol + bloque crudo) y `series` (`SeriesSignals`: heads tipados `HeadPrediction(label, confidence)` — `calc_mode`, `activity`, `region`, `investment`, `req_form` — más `series.entities`, un `EntitySignals` con el NER crudo en `raw`; `normalized` queda **vacío** hasta que el nodo DATA invoque `normalize_classification`), junto al payload completo `predict_raw` tal cual lo entregó la API — autoritativo para **parametrizar el nodo DATA** (`interpretation.entities_normalized` se publica en `predict_raw` recién al normalizar). No hay head `intent`: la intención de la consulta la decide el árbol del router sobre `routing.scores` (el `routing.intent` legacy de la API vieja queda solo en `routing.raw` para trazabilidad).
 
 El contrato central del sistema queda: *`routing` decide la rama; `interpretation` parametriza la rama DATA*.
 
-Trazabilidad: `_append_classifier_file_log` (`classifier_agent.py:268-337`) agrega a `orchestrator/logs/run_main.log` (configurable con `RUN_MAIN_LOG`) el `predict_raw` completo y una tabla `PRESENT/MISSING` de los 12 parámetros mapeados — es la herramienta de primera línea para depurar clasificaciones.
+Trazabilidad: el `predict_raw` completo se emite por logger (`[PREDICT_API] response=...` en DEBUG y `[CLASSIFIER_API] router_scores=...` en INFO); los parámetros resueltos se ven en los logs del nodo data (`[DATA_NODE] resolved entities (pre-rules)`). El antiguo log manual a fichero (`_append_classifier_file_log` / `RUN_MAIN_LOG`) fue eliminado — si se necesita persistir a archivo, configurar un `FileHandler` de logging.
 
 ---
 
 ## 2. Normalización de entidades (`orchestrator/normalizer/`)
 
-Las entidades crudas del NER se **recomputan localmente** con `normalize_entities(...)` (`normalizer.py:498`), de modo que la lógica de normalización queda versionada junto al bot y no en el microservicio. El paquete está dividido en:
+Las entidades crudas del NER se **normalizan localmente** con `normalize_entities(...)`, de modo que la lógica de normalización queda versionada junto al bot y no en el microservicio. El punto de entrada es `normalize_classification(classification)`, que vive en el propio **nodo DATA** (`orchestrator/graph/nodes/data.py`) — el único consumidor que necesita valores canónicos; el clasificador guarda solo las señales crudas y las rutas rag/fallback nunca normalizan. El paquete está dividido en:
 
 - `_vocab.py` — vocabularios canónicos (única fuente de verdad): `INDICATOR_TERMS`, `SEASONALITY_TERMS`, `FREQUENCY_TERMS`, `ACTIVITY_TERMS_IMACEC`, `ACTIVITY_TERMS_PIB`, `ACTIVITY_TERMS_PIB_REGIONAL`, `REGION_TERMS`, `PRICE_TERMS`, `INVESTMENT_TERMS`, `MONTHS`, `MONTH_ALIASES`, `DECADE_WORDS`, `ROMAN_QUARTERS`, `SPANISH_NUMBER_WORDS`, …
 - `_text.py` — normalización de texto (minúsculas, sin tildes) y **fuzzy matching** contra vocabulario (`fuzzy_match`, `best_vocab_key`), tolerante a faltas de ortografía.
@@ -95,10 +94,14 @@ Reglas de negocio del normalizador, en orden (docstring de `normalizer.py:21-41`
 4. **Inferencia seasonality**: `prev_period` ⇒ `sa`; `yoy`/`original`/`contribution`/vacío ⇒ `nsa`; PIB regional ⇒ siempre `nsa`.
 5. **Resolución de period**: siempre rango `[inicio, fin]` en `YYYY-MM-DD`.
 
-Dos coerciones posteriores ajustan los heads del clasificador con lo normalizado (`classifier_agent.py:214-220`):
+Una coerción posterior (también dentro de `normalize_classification`, en el
+nodo DATA) ajusta los heads del clasificador con lo normalizado:
 
-- `coerce_req_form_from_period_and_frequency` — si el período resuelto cubre varios sub-períodos, fuerza `req_form='range'`.
-- `coerce_specific_class_labels` — degrada `specific` a `none/general` cuando no hay entidad normalizada que lo respalde.
+- `coerce_req_form_from_period_and_frequency` — si el período resuelto cubre varios sub-períodos, fuerza `req_form='range'` (conservando la confianza del modelo).
+
+El caso `specific` sin entidad normalizada que lo respalde NO se coerciona
+aquí: lo maneja el nodo DATA con las instrucciones prevalidadas de
+`orchestrator/data/_instructions.py`.
 
 **Umbral de confianza**: `INTENT_CONFIDENCE_THRESHOLD = 0.65` (`routing_utils.py:7`, configurable con `PIBOT_INTENT_CONFIDENCE_THRESHOLD`). El nodo DATA lo aplica a los heads `activity`/`region`/`investment`: bajo el umbral, el label se trata como `none` (`orchestrator/graph/nodes/data.py:68-82`).
 
@@ -106,16 +109,16 @@ Dos coerciones posteriores ajustan los heads del clasificador con lo normalizado
 sequenceDiagram
     participant CN as nodo classify
     participant API as intent-api (PREDICT_URL)
+    participant DN as nodo data
     participant NR as normalizer
-    participant IS as intent_store (PG)
 
     CN->>API: POST {"text": pregunta}
     API-->>CN: routing + interpretation (heads + NER)
-    CN->>NR: normalize_entities(entities, calc_mode, req_form, intents)
-    NR-->>CN: entities_normalized (canónicas + period rango ISO)
-    CN->>CN: coerce_req_form / coerce_specific_class_labels
-    CN->>CN: ClassificationResult + intent_info
-    CN->>IS: record(session, intent, score, entities, intent_raw, predict_raw, turn_id)
+    CN->>CN: ClassificationResult (crudo) + intent_info
+    Note over CN,DN: router decide la rama con routing.scores (sin normalizar)
+    DN->>NR: normalize_classification → normalize_entities(entities, calc_mode, req_form, intents)
+    NR-->>DN: entities_normalized (canónicas + period rango ISO)
+    DN->>DN: coerce_req_form + publica entities_normalized en predict_raw
 ```
 
 ---
@@ -178,26 +181,16 @@ El modelo setfit ya no tiene cabeza `context` y la resolución followup (`standa
 Al final, el nodo:
 
 - escribe `intent = {macro_cls (derivado de τ_macro), intent_cls (tabla §3.1), context_cls='standalone', context_mode:=decision}` — mantiene el contrato que consumen memoria e intent store;
-- fusiona en `entities[0]` la entidad del turno previo (`extract_latest_entity_from_history`: indicator, activity, seasonality, region, investment, price, frequency, period) **sin sobreescribir**, y encima aplica los valores de `entities_normalized` del turno actual **con sobreescritura** — la pregunta vigente manda sobre lo heredado;
+- fusiona en `entities[0]` la entidad del turno previo (`extract_latest_entity_from_history`: indicator, activity, seasonality, region, investment, price, frequency, period) **sin sobreescribir**, y encima aplica los **spans NER crudos** (`entities.raw`) del turno actual **con sobreescritura** — la pregunta vigente manda sobre lo heredado; los valores canónicos existen recién tras normalizar en el nodo DATA;
 - publica en el state: `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores` e `intent_info` enriquecido (el nodo RAG lee `calendar_intent` de ahí; el nodo fallback lee `fallback_case`).
 
 La arista condicional del grafo (`_route_from_router`, `agent_graph.py`) solo valida la decisión contra el conjunto `{data, rag, fallback, out_of_scope}`; cualquier valor desconocido cae a `fallback`.
 
 ---
 
-## 4. Persistencia de intents (`intent_store`)
+## 4. Persistencia de intents — ELIMINADA
 
-Cada clasificación se registra en el intent store desde el nodo classify (`_record_intent_event`, `classify.py:25-85`), incluyendo `intent_raw` y `predict_raw` completos — insumo para las sugerencias de seguimiento y, en fase 2, para la herencia followup.
-
-Backends (factory `create_intent_store`, `intent_store.py:412-430`, prioridad Postgres → Redis → memoria):
-
-| Backend | Detalle |
-|---|---|
-| `PostgresIntentStore` | Tabla `intents` (id UUID, session_id, turn_id, intent, score, spans/entities/intent_raw/predict_raw JSONB, ts). Pool psycopg opcional; TTL con `INTENT_TTL_DAYS`. |
-| `RedisIntentStore` | Lista por clave `intent:<session_id>`, `max_history=50`, TTL `INTENT_TTL_SECONDS`. |
-| `InMemoryIntentStore` | `IntentMemory` thread-safe en proceso (`intent_memory.py:22-66`), tope 50 registros por sesión. |
-
-El intent store también alimenta las **sugerencias de seguimiento** del nodo memory (busca el último contexto de indicador en los 25 registros recientes — ver [07 §4](07-memoria-y-persistencia.md#4-sugerencias-de-seguimiento)).
+El antiguo `intent_store` (backends PG/Redis/memoria, tabla `intents`, envs `INTENT_TABLE`/`INTENT_TTL_*`) fue **eliminado**: tras el refactor del árbol de ruteo el nodo classify solo podía grabar `intent="unknown"` (el intent definitivo lo deriva el router aguas abajo) y su único lector — el backfill de indicador para sugerencias — buscaba una estructura (`jointbert.normalized`) que ya no se escribía. Las sugerencias de seguimiento del nodo memory ahora se generan solo desde las `entities` del state. Si la fase 2 de followup necesita historial de intents, se rediseñará grabando el intent resuelto por el router.
 
 ## Documentos relacionados
 

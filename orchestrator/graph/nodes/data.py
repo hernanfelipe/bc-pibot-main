@@ -1,7 +1,10 @@
 """Nodo DATA del grafo PIBot — orquesta la obtención de datos económicos.
 
 Flujo principal (``data_node``):
-    1. Extrae entidades y clasificación del estado del grafo.
+    1. Normaliza la clasificación cruda (``normalize_classification``) y
+       extrae las entidades del estado del grafo. La normalización vive AQUÍ,
+       no en el clasificador: el nodo classify solo trae y guarda el payload
+       crudo de la API.
     2. Aplica las reglas de negocio (``_business_rules``).
     3. Busca el payload en data_store con ``search_output_payloads``.
     4. Envía question + observations (payload completo) al response.
@@ -10,17 +13,22 @@ Flujo principal (``data_node``):
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from langgraph.types import StreamWriter
 
+from orchestrator.classifier.models import ClassificationResult, HeadPrediction
 from orchestrator.data.response import handle_no_series, stream_data_response
 from ..state import AgentState, _clone_entities, _emit_stream_chunk
 from orchestrator.data._helpers import coerce_period, first_non_empty
 from orchestrator.rules import ResolvedEntities, apply_business_rules
 from orchestrator.data.catalog_data_search import search_output_payloads
+from orchestrator.normalizer.normalizer import (
+    coerce_req_form_from_period_and_frequency,
+    normalize_entities,
+)
 from orchestrator.normalizer.routing_utils import INTENT_CONFIDENCE_THRESHOLD
 from orchestrator.utils.component_normalizer import normalize_component
 
@@ -33,6 +41,71 @@ from orchestrator.data._helpers import build_target_series_url as _build_target_
 # Rutas
 # ---------------------------------------------------------------------------
 _DATA_STORE_DIR = Path(__file__).resolve().parent.parent.parent / "memory" / "data_store"
+
+
+# ---------------------------------------------------------------------------
+# Normalización de la clasificación cruda
+# ---------------------------------------------------------------------------
+
+def normalize_classification(classification: ClassificationResult) -> Dict[str, Any]:
+    """Normaliza las entidades crudas de una clasificación.
+
+    El nodo classify guarda solo las señales crudas de la API; este nodo es el
+    único consumidor que necesita valores canónicos, por eso la normalización
+    vive aquí. Aplica ``normalize_entities`` + la coerción determinística
+    point→range de ``req_form`` cuando el período abarca más de un punto.
+    Efectos (in place):
+
+      - llena ``series.entities.normalized``;
+      - ajusta ``series.req_form.label`` (conserva la confianza del modelo:
+        la regla no re-estima confianza);
+      - publica ``interpretation.entities_normalized`` en ``predict_raw``
+        (contrato que consumen memoria y QA).
+
+    Idempotente: si ``normalized`` ya está poblado retorna sin recomputar.
+    """
+    series = classification.series
+    if series.entities.normalized:
+        return series.entities.normalized
+
+    def _head_payload(head: HeadPrediction) -> Optional[Dict[str, Any]]:
+        if head.label is None and head.confidence is None:
+            return None
+        return {"label": head.label, "confidence": head.confidence}
+
+    try:
+        normalized = normalize_entities(
+            entities=series.entities.raw,
+            calc_mode=series.calc_mode.label,
+            req_form=series.req_form.label,
+            # normalize_entities solo consume region/investment del dict intents.
+            intents={
+                "region": _head_payload(series.region),
+                "investment": _head_payload(series.investment),
+            },
+        )
+    except Exception as exc:
+        logger.exception("[DATA_NODE] Failed to compute entities_normalized")
+        raise RuntimeError("Failed to compute entities_normalized from raw entities") from exc
+
+    coerced_req_form = coerce_req_form_from_period_and_frequency(series.req_form.label, normalized)
+    if coerced_req_form != series.req_form.label:
+        series.req_form = replace(series.req_form, label=coerced_req_form)
+
+    series.entities.normalized = normalized
+
+    predict_raw = classification.predict_raw
+    if isinstance(predict_raw, dict):
+        interpretation_state = predict_raw.get("interpretation")
+        interpretation_state = (
+            dict(interpretation_state) if isinstance(interpretation_state, dict) else {}
+        )
+        interpretation_state["entities"] = series.entities.raw
+        interpretation_state["entities_normalized"] = normalized
+        predict_raw["interpretation"] = interpretation_state
+
+    logger.debug("[DATA_NODE] Normalized entities: %s", normalized)
+    return normalized
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +141,16 @@ def _extract_entities_from_state(
     def _coerce_class_label(value: Any, *, apply_threshold: bool = True) -> Optional[str]:
         if value is None:
             return None
+        if isinstance(value, HeadPrediction):
+            if (
+                apply_threshold
+                and value.confidence is not None
+                and value.confidence < INTENT_CONFIDENCE_THRESHOLD
+            ):
+                return "none"
+            lbl = value.label
+            return str(lbl).strip().lower() if lbl is not None else None
+        # Tolerancia a payloads dict/str (intent_info serializado, tests).
         if isinstance(value, dict):
             if apply_threshold:
                 conf_raw = value.get("confidence")
@@ -86,22 +169,32 @@ def _extract_entities_from_state(
     entities_state = _clone_entities(state.get("entities"))
 
     classification = state.get("classification")
+    series = getattr(classification, "series", None) if classification else None
+
+    # La clasificación llega con señales CRUDAS de la API: aquí (y solo aquí)
+    # se normaliza. Llena series.entities.normalized, coerciona req_form y
+    # publica entities_normalized en predict_raw. Debe correr ANTES de leer
+    # los labels de los heads (la coerción point→range muta series.req_form).
+    if classification is not None and series is not None:
+        try:
+            normalize_classification(classification)
+        except Exception:
+            logger.exception(
+                "[DATA_NODE] normalize_classification failed; continuing with raw signals"
+            )
+
     predict_raw = getattr(classification, "predict_raw", None) if classification else None
     predict_raw = predict_raw if isinstance(predict_raw, dict) else {}
 
-    calc_mode_cls = _coerce_class_label(getattr(classification, "calc_mode", None), apply_threshold=False)
-    activity_cls = _coerce_class_label(getattr(classification, "activity", None), apply_threshold=True)
-    region_cls = _coerce_class_label(getattr(classification, "region", None), apply_threshold=True)
-    investment_cls = _coerce_class_label(getattr(classification, "investment", None), apply_threshold=True)
-    req_form_cls = _coerce_class_label(getattr(classification, "req_form", None), apply_threshold=False)
-    # ``intent`` head del clasificador: campo plano (str), no dict. Se usa en
-    # response.py para detectar consultas de NIVEL ("value") de forma semántica
-    # en lugar de depender solo de regex sobre el texto crudo.
-    intent_cls_raw = getattr(classification, "intent", None) if classification else None
-    intent_cls = str(intent_cls_raw).strip().lower() if intent_cls_raw else None
+    calc_mode_cls = _coerce_class_label(getattr(series, "calc_mode", None), apply_threshold=False)
+    activity_cls = _coerce_class_label(getattr(series, "activity", None), apply_threshold=True)
+    region_cls = _coerce_class_label(getattr(series, "region", None), apply_threshold=True)
+    investment_cls = _coerce_class_label(getattr(series, "investment", None), apply_threshold=True)
+    req_form_cls = _coerce_class_label(getattr(series, "req_form", None), apply_threshold=False)
 
-    classification_entities = getattr(classification, "entities", None) or {}
-    normalized_from_classification = getattr(classification, "normalized", None) or {}
+    entity_signals = getattr(series, "entities", None)
+    classification_entities = getattr(entity_signals, "raw", None) or {}
+    normalized_from_classification = getattr(entity_signals, "normalized", None) or {}
 
     entities: List[Dict[str, Any]]
     if isinstance(classification_entities, dict):
@@ -109,7 +202,9 @@ def _extract_entities_from_state(
     else:
         entities = entities_state
 
-    # Priorizar entities_normalized del predict_raw (follow-up)
+    # Priorizar entities_normalized del predict_raw. Tras normalize_classification
+    # ambas fuentes coinciden; la prioridad cubre el caso en que la normalización
+    # local falló y la API trajo su propio entities_normalized (follow-up).
     interpretation_root = predict_raw.get("interpretation")
     if not isinstance(interpretation_root, dict):
         interpretation_root = predict_raw
@@ -129,7 +224,7 @@ def _extract_entities_from_state(
     normalized_source = (
         "predict_raw.interpretation.entities_normalized"
         if normalized_from_predict
-        else "classification.normalized"
+        else "classification.series.entities.normalized"
     )
     logger.info("[DATA_NODE] normalized_entities source=%s data=%s", normalized_source, normalized)
 
@@ -151,7 +246,6 @@ def _extract_entities_from_state(
         region_cls=region_cls,
         investment_cls=investment_cls,
         req_form_cls=req_form_cls,
-        intent_cls=intent_cls,
         question=question,
     )
 
@@ -449,4 +543,4 @@ def make_data_node(memory_adapter: Any):
     return data_node
 
 
-__all__ = ["make_data_node"]
+__all__ = ["make_data_node", "normalize_classification"]

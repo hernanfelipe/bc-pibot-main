@@ -54,18 +54,29 @@ def _indent(text: str, spaces: int) -> str:
 def _extract_classification_info(classification: Any) -> Dict[str, Any]:
     if classification is None:
         return {}
+    routing = getattr(classification, "routing", None)
+    series = getattr(classification, "series", None)
+    entity_signals = getattr(series, "entities", None)
+
+    def _head(name: str) -> Any:
+        head = getattr(series, name, None)
+        if head is None:
+            return None
+        return {
+            "label": getattr(head, "label", None),
+            "confidence": getattr(head, "confidence", None),
+        }
+
     return {
-        "intent": getattr(classification, "intent", None),
-        "confidence": getattr(classification, "confidence", None),
-        "entities": getattr(classification, "entities", None),
-        "normalized": getattr(classification, "normalized", None),
-        "macro": getattr(classification, "macro", None),
-        "context": getattr(classification, "context", None),
-        "calc_mode": getattr(classification, "calc_mode", None),
-        "activity": getattr(classification, "activity", None),
-        "region": getattr(classification, "region", None),
-        "investment": getattr(classification, "investment", None),
-        "req_form": getattr(classification, "req_form", None),
+        "entities": getattr(entity_signals, "raw", None),
+        "normalized": getattr(entity_signals, "normalized", None),
+        "router_scores": getattr(routing, "scores", None),
+        "routing": getattr(routing, "raw", None),
+        "calc_mode": _head("calc_mode"),
+        "activity": _head("activity"),
+        "region": _head("region"),
+        "investment": _head("investment"),
+        "req_form": _head("req_form"),
         "predict_raw": getattr(classification, "predict_raw", None),
     }
 

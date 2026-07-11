@@ -20,8 +20,15 @@ os.environ.setdefault("OPENAI_API_KEY", "sk-stub")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator.classifier.classifier_agent import ClassificationResult, build_intent_info
+from orchestrator.classifier.classifier_agent import build_intent_info
+from orchestrator.classifier.models import (
+    ClassificationResult,
+    EntitySignals,
+    RoutingSignals,
+    SeriesSignals,
+)
 import orchestrator.graph.agent_graph as ag
+import orchestrator.graph.nodes.classify as classify_mod
 from orchestrator.graph.nodes.fallback import FALLBACK_SAFE_TEXT, OUT_OF_SCOPE_GUARDRAIL
 
 # ---------------------------------------------------------------------------
@@ -38,16 +45,15 @@ SCORES = {
 }
 
 
-def stub_classify(question, history):
+def stub_classify(question):
     scores = SCORES.get(question.strip().lower())
-    return (
-        ClassificationResult(
-            intent=None,
-            confidence=0.0,
-            normalized={"indicator": "pib"} if "pib" in question.lower() else {},
-            router_scores=scores,
+    return ClassificationResult(
+        routing=RoutingSignals(scores=scores),
+        series=SeriesSignals(
+            entities=EntitySignals(
+                raw={"indicator": ["pib"]} if "pib" in question.lower() else {},
+            ),
         ),
-        "",
     )
 
 
@@ -140,14 +146,6 @@ def stub_make_data_node(memory_adapter):
 # Build graph con stubs
 # ---------------------------------------------------------------------------
 
-class FakeIntentStore:
-    def record(self, *args, **kwargs):
-        pass
-
-    def history(self, session_id, k=10):
-        return []
-
-
 fake_memory = FakeMemory()
 rag_llm = RecorderLLM("rag")
 fallback_llm = FallbackLLM()
@@ -155,11 +153,10 @@ fallback_llm = FallbackLLM()
 # Ojo: _ensure_backends interpreta None como "no inicializado" y crearía los
 # backends reales (Postgres/Redis). Todos los globals deben ser stubs no-None.
 ag._MEMORY = fake_memory
-ag._RETRIEVER = object()
 ag._RAG_LLM = rag_llm
 ag._FALLBACK_LLM = fallback_llm
-ag._INTENT_STORE = FakeIntentStore()
-ag.classify_question_with_history = stub_classify
+# El nodo classify resuelve classify_question en su propio módulo, no en ag.
+classify_mod.classify_question = stub_classify
 ag.make_data_node = stub_make_data_node
 
 graph = ag.build_graph()

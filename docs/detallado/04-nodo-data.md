@@ -25,7 +25,7 @@ El nodo DATA es la pieza más distintiva de PIBot: responde consultas de cifras 
 
 ```mermaid
 flowchart TD
-    A["1. _extract_entities_from_state\n(clasificación + entities_normalized → ResolvedEntities)"] --> B["2. apply_business_rules(ent)\n(pipeline CAT01–CAT18, ver doc 03)"]
+    A["1. normalize_classification + _extract_entities_from_state\n(clasificación cruda → entities_normalized → ResolvedEntities)"] --> B["2. apply_business_rules(ent)\n(pipeline CAT01–CAT18, ver doc 03)"]
     B --> C["3. search_output_payloads(data_store, **kwargs)\nselección del cuadro JSON"]
     C -->|0 matches| N["handle_no_series\nmensaje amigable + link Catálogo BDE"]
     C -->|match| D["_filter_series_by_entities\n(price/seasonality/calc_mode)"]
@@ -39,7 +39,7 @@ flowchart TD
 Construye el `ResolvedEntities` inicial combinando dos fuentes:
 
 - **Heads del clasificador** (`classification.calc_mode/.activity/.region/.investment/.req_form/.intent`), con umbral de confianza **0.65** aplicado a activity/region/investment (`_coerce_class_label`, `data.py:68-82`: bajo el umbral el label pasa a `"none"`). `calc_mode` y `req_form` no llevan umbral.
-- **Entidades normalizadas**, con prioridad `predict_raw.interpretation.entities_normalized` sobre `classification.normalized`. El backfill de entidades del turno previo (indicador/período/región heredados desde la memoria) lo aplica el nodo `router` en `entities[0]` antes de llegar aquí.
+- **Entidades normalizadas**: la clasificación llega **cruda** (el nodo classify no normaliza) y es este nodo quien invoca `normalize_classification` al inicio de la extracción — llena `classification.series.entities.normalized`, coerciona `req_form` (point→range) y publica `predict_raw.interpretation.entities_normalized`. La lectura posterior prioriza `predict_raw.interpretation.entities_normalized` sobre `classification.normalized` (cubre el caso en que la normalización local falló y la API trajo la suya). El backfill de entidades del turno previo (indicador/período/región heredados desde la memoria) lo aplica el nodo `router` en `entities[0]` antes de llegar aquí.
 
 Fallback conservador: si `activity_cls='specific'` pero no hay actividad normalizada, se intenta derivar desde las entidades crudas y se normaliza con `normalize_component` (`orchestrator/utils/component_normalizer.py`).
 

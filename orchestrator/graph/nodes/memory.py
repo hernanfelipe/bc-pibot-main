@@ -14,7 +14,7 @@ from ..suggestions import extract_chart_metadata_from_output, generate_suggested
 logger = logging.getLogger(__name__)
 
 
-def make_memory_node(memory_adapter: Any, intent_store) -> Any:
+def make_memory_node(memory_adapter: Any) -> Any:
     def memory_node(state: AgentState) -> AgentState:
         session_id = state.get("session_id")
         output = state.get("output", "")
@@ -36,23 +36,19 @@ def make_memory_node(memory_adapter: Any, intent_store) -> Any:
             except Exception:
                 logger.debug("[GRAPH] Unable to persist assistant turn", exc_info=True)
 
-        output = _append_followups(output, state, intent_store)
+        output = _append_followups(output, state)
 
         return {"output": output}
 
     return memory_node
 
 
-def _append_followups(output: str, state: AgentState, intent_store) -> str:
+def _append_followups(output: str, state: AgentState) -> str:
     if not output:
         return output or ""
     if "##FOLLOWUP_START" in output:
         return output
-    suggested_questions = generate_suggested_questions(state, intent_store)
-    if "##FOLLOWUP_START" in output:
-        # Do not append a second followup block, but ensure suggestions/state
-        # have been updated by generate_suggested_questions above.
-        return output
+    suggested_questions = generate_suggested_questions(state)
     if not suggested_questions:
         suggested_questions = [
             "¿Quieres que busque los datos más recientes?",

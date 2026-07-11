@@ -44,13 +44,13 @@ comportamiento por `state["fallback_case"]`. Cualquier valor desconocido cae a `
 | Campo | Escrito por | Contenido |
 | --- | --- | --- |
 | `question`, `session_id`, `context`, `conversation_history`, `history`, `user_turn_id` | `ingest` | Pregunta saneada, sesión, ventana de memoria, snapshot del turno previo |
-| `classification`, `history_text`, `intent_info` | `classify` | `ClassificationResult` (incluye `router_scores`) + payload ancho para prompts/persistencia |
+| `classification`, `intent_info` | `classify` | `ClassificationResult` (incluye `router_scores`) + payload ancho para prompts/persistencia |
 | `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag calendario + caso del fallback + envelope + entidades enriquecidas |
 | `output` | terminal → `memory` | Texto final (memory agrega el bloque `##FOLLOWUP_*`) |
 | `stream_chunks` | terminales (vía writer) | Canal `Topic(str, accumulate=True)` para debug |
 
-- `_ensure_backends()`: inicializa una sola vez los singletons `_MEMORY`, `_RETRIEVER`,
-  `_RAG_LLM`, `_FALLBACK_LLM`, `_INTENT_STORE` (con degradación controlada si algún backend falla).
+- `_ensure_backends()`: inicializa una sola vez los singletons `_MEMORY`,
+  `_RAG_LLM`, `_FALLBACK_LLM`, `_CLASSIFY_STORE` (con degradación controlada si algún backend falla).
 - `_emit_stream_chunk()`: escribe el fragmento en el writer recibido y en
   `get_runtime().stream_writer`, habilitando los eventos `custom` consumidos por el backend FastAPI.
 - `build_graph()`: cablea nodos y aristas, y compila con el checkpointer de `_MEMORY` si existe.
@@ -77,10 +77,10 @@ del usuario en memoria (`on_user_turn` → `user_turn_id`), carga la ventana de 
   acepta el formato alternativo `routing_tree` con floats P(clase 1) directos, que
   tiene preferencia si viene.)
 - `interpretation` — el JointBERT de NER/intents finos (`calc_mode`, `activity`, `region`,
-  `investment`, `req_form` + slots). Se recomputa localmente con `normalize_entities` y
-  parametriza el nodo DATA. **No rutea.**
+  `investment`, `req_form` + slots). Se guarda **crudo** en `ClassificationResult`;
+  la normalización (`normalize_classification` → `normalize_entities`) corre recién
+  en el nodo DATA, al que parametriza. **No rutea.**
 
-Además registra la clasificación en el `intent_store` (Postgres → Redis → memoria).
 Si la respuesta no trae cabezas de ruteo, el router lo detecta y rutea a fallback (default seguro).
 
 ### `router` (`nodes/router.py`) — el árbol de decisión
@@ -143,7 +143,9 @@ checkpoints sin información nueva. Tests table-driven en `tests/test_tree_route
 
 ### `data` (`nodes/data.py`)
 
-Consulta de cifras. Construye `ResolvedEntities` desde los heads de `interpretation` (umbral
+Consulta de cifras. Primero **normaliza la clasificación cruda** (`normalize_classification`:
+`normalize_entities` + coerción point→range de `req_form`) — la normalización vive aquí, no en
+`classify`. Luego construye `ResolvedEntities` desde los heads de `interpretation` (umbral
 de confianza 0.65 en activity/region/investment) + entidades normalizadas, aplica las **reglas
 de negocio** CAT01–CAT18 (`orchestrator/rules/apply_business_rules`), selecciona el cuadro del
 `data_store` y responde con un loop de function calling (streaming) — tablas, markers de
@@ -190,7 +192,8 @@ mapa de aristas condicionales — los strings se conservan para logs y memoria.
 
 Cierra el turno: persiste la respuesta (`on_assistant_turn`, con metadata de gráficos),
 guarda facts de clasificación y el snapshot del `AgentState` (checkpoint vía `session.py`),
-y agrega el bloque `##FOLLOWUP_*` con 3 sugerencias de seguimiento (usa el `intent_store`).
+y agrega el bloque `##FOLLOWUP_*` con 3 sugerencias de seguimiento (derivadas de las
+`entities` del state).
 Nota: el fallback **escribe** su turno aquí (continuidad de la conversación) aunque no **lea**
 memoria al generar.
 

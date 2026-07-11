@@ -115,10 +115,16 @@ def run_question(question: str, session_id: Optional[str] = None) -> Dict[str, A
         error = f"{type(exc).__name__}: {exc}"
 
     classification = current_state.get("classification") or {}
-    if hasattr(classification, "intent"):
-        intent_label = getattr(classification, "intent", None)
-        macro_label = getattr(classification, "macro", None)
-        calc_mode = getattr(classification, "calc_mode", None)
+    if hasattr(classification, "series"):
+        series = classification.series
+        # El intent definitivo lo deriva el router del árbol (intent envelope);
+        # el clasificador ya no expone un head fino de intención.
+        intent_env = current_state.get("intent")
+        intent_label = intent_env.get("intent_cls") if isinstance(intent_env, dict) else None
+        routing_raw = getattr(getattr(classification, "routing", None), "raw", None)
+        macro_payload = routing_raw.get("macro") if isinstance(routing_raw, dict) else None
+        macro_label = macro_payload.get("label") if isinstance(macro_payload, dict) else macro_payload
+        calc_mode = getattr(getattr(series, "calc_mode", None), "label", None)
     else:
         cls_dict = classification if isinstance(classification, dict) else {}
         intent_label = cls_dict.get("intent")

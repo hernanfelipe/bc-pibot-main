@@ -118,5 +118,6 @@ El catálogo completo está en
 
 ## Documentación relacionada
 - [Catálogo de reglas (canónico)](../orchestrator/rules/README.md)
+- [Reglas fuera de `orchestrator/rules/` (inventario + plan de migración)](./REGLAS_FUERA_DE_RULES.md)
 - [README del orquestador](../orchestrator/README.md)
 - [README del nodo de datos](../orchestrator/data/README.md)

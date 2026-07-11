@@ -9,7 +9,7 @@ PIBot responde en lenguaje natural preguntas **de datos** ("¿cuánto creció el
 
 1. **Series oficiales del BCCh** (API BDE), pre-procesadas en un *data_store* de cuadros con métricas derivadas.
 2. **RAG metodológico** sobre documentos internos indexados en PGVector.
-3. **Memoria conversacional** en PostgreSQL (turnos, hechos de sesión, intents, checkpoints), que habilita seguimientos multi-turno ("¿y el de 2023?").
+3. **Memoria conversacional** en PostgreSQL (turnos, hechos de sesión, checkpoints), que habilita seguimientos multi-turno ("¿y el de 2023?").
 
 Su rasgo arquitectónico central: cada turno se procesa como una pasada por un **grafo de nodos LangGraph** con estado tipado compartido, donde la *percepción* del lenguaje la hace un clasificador ML remoto y la *política de dominio* la aplican reglas deterministas auditables.
 
@@ -51,7 +51,7 @@ flowchart LR
         IA["intent-api /predict\nsetfit routing (5 cabezas)\n+ JointBERT NER"]
         DS[("data_store\nJSON precalculados\n(horneado en la imagen)")]
         PV[("PGVector\ndocs metodológicos")]
-        PG[("Postgres\nturnos·facts·intents·checkpoints")]
+        PG[("Postgres\nturnos·facts·checkpoints")]
         OAI[("OpenAI /\nAzure OpenAI")]
     end
 
@@ -83,7 +83,7 @@ sequenceDiagram
     B->>I: graph.stream(state, thread_id=session_id)
     I->>I: registra turno usuario, carga ventana (8 turnos)\ny snapshot AgentState del turno previo
     I->>C: state
-    C->>C: POST PREDICT_URL → routing (setfit) + interpretation (NER)\nnormalize_entities → ClassificationResult\nregistra en tabla intents
+    C->>C: POST PREDICT_URL → routing (setfit) + interpretation (NER)\n→ ClassificationResult crudo (normaliza el nodo data)
     C->>N: state
     N->>N: árbol con umbrales: macro? → scope? → tipo\n(data | metodologia | calendario)\nbackfill de entidades del turno previo\n→ route_decision + routing_reason
     N->>D: data | rag | fallback (caso: chitchat/econ_oos/ambiguo)

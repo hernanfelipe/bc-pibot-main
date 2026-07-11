@@ -28,7 +28,6 @@ def _coerce_agent_state(value: Any) -> Optional[AgentState]:
         "conversation_history",
         "context",
         "user_turn_id",
-        "history_text",
         "output",
     }
     for key in allowed:
@@ -66,7 +65,6 @@ def _snapshot_agent_state(state: AgentState) -> Dict[str, Any]:
         "conversation_history": [dict(item) for item in state.get("conversation_history", [])],
         "context": copy.deepcopy(state.get("context")) if isinstance(state.get("context"), dict) else None,
         "user_turn_id": state.get("user_turn_id"),
-        "history_text": state.get("history_text"),
         "output": state.get("output"),
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }

@@ -10,11 +10,16 @@ evaluación de ese repo. El orquestador garantiza la POLÍTICA: dado un score,
 la decisión correcta.
 """
 
-from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 import pytest
 
+from orchestrator.classifier.models import (
+    ClassificationResult,
+    EntitySignals,
+    RoutingSignals,
+    SeriesSignals,
+)
 from orchestrator.graph.nodes.router import (
     TAU_MACRO_DEFAULT,
     TAU_SCOPE_DEFAULT,
@@ -174,12 +179,16 @@ def test_env_threshold_invalid_falls_back_to_default(monkeypatch):
 def _state(
     scores: Optional[Dict[str, Any]],
     question: str = "cuánto fue el pib",
-    normalized: Optional[Dict[str, Any]] = None,
+    entities: Optional[Dict[str, Any]] = None,
     history: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    classification = SimpleNamespace(
-        router_scores=scores,
-        normalized=normalized if normalized is not None else {},
+    # La clasificación llega al router SIN normalizar (la normalización corre
+    # en el nodo data): el router trabaja sobre entities.raw.
+    classification = ClassificationResult(
+        routing=RoutingSignals(scores=scores),
+        series=SeriesSignals(
+            entities=EntitySignals(raw=entities if entities is not None else {}),
+        ),
     )
     return {
         "question": question,
@@ -192,7 +201,7 @@ def _state(
 
 def test_router_node_routes_data_and_builds_envelope():
     node = make_router_node()
-    out = node(_state(_scores(data=0.9), normalized={"indicator": "pib", "period": "2024"}))
+    out = node(_state(_scores(data=0.9), entities={"indicator": ["pib"], "period": ["2024"]}))
     assert out["route_decision"] == "data"
     assert out["routing_reason"].startswith("data=")
     assert out["calendar_intent"] is False
@@ -203,8 +212,10 @@ def test_router_node_routes_data_and_builds_envelope():
     assert envelope["context_cls"] == "standalone"
     assert envelope["context_mode"] == "data"
     primary = out["entities"][0]
-    assert primary["indicator"] == "pib"
-    assert primary["period"] == "2024"
+    # Spans NER crudos (listas): los valores canónicos escalares existen
+    # recién tras normalizar en el nodo data.
+    assert primary["indicator"] == ["pib"]
+    assert primary["period"] == ["2024"]
     info = out["intent_info"]
     assert info["router_scores"]["data"] == 0.9
     assert info["routing_reason"] == out["routing_reason"]
@@ -269,9 +280,9 @@ def test_router_node_current_ner_overrides_history():
         _state(
             _scores(data=0.9),
             question="pib 2024",
-            normalized={"indicator": "pib"},
+            entities={"indicator": ["pib"]},
             history=history,
         )
     )
-    assert out["entities"][0]["indicator"] == "pib"
-    assert out["entities"][0]["indicador"] == "pib"
+    assert out["entities"][0]["indicator"] == ["pib"]
+    assert out["entities"][0]["indicador"] == ["pib"]

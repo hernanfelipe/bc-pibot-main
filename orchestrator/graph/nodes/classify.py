@@ -1,117 +1,57 @@
-"""Classification node for the PIBot LangGraph."""
+"""Classification node for the PIBot LangGraph.
+
+Responsabilidades (y nada más):
+    1. Traer la predicción desde la API (``PREDICT_URL`` vía
+       ``classify_question``).
+    2. Guardar el payload crudo en ``ClassificationResult`` (estado
+       ``classification``) y derivar el ``intent_info`` base.
+
+Este nodo NO normaliza entidades ni coerciona ``req_form``: eso corre recién
+en el nodo data (``normalize_classification``), que es el único consumidor
+que necesita valores canónicos. Las rutas rag/fallback trabajan con las
+señales crudas.
+"""
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Dict
 
-from orchestrator.classifier.classifier_agent import ClassificationResult
-
+from orchestrator.classifier.classifier_agent import (
+    build_intent_info,
+    classify_question,
+)
 from ..state import AgentState
 
 logger = logging.getLogger(__name__)
 
 
-def _build_history_text_from_turns(history: Optional[List[Dict[str, str]]]) -> str:
-    if not history:
-        return ""
-    try:
-        return "\n".join(f"{turn.get('role', '')}: {turn.get('content', '')}" for turn in history)
-    except Exception:
-        logger.debug("[GRAPH] Unable to build history_text", exc_info=True)
-        return ""
+def make_classify_node():
+    """Fábrica del nodo CLASSIFY.
 
+    Clasifica la consulta contra ``PREDICT_URL`` (vía ``classify_question``),
+    guarda el resultado crudo en el estado y arma el ``intent_info`` que
+    consumen los nodos LLM (vía ``build_intent_info``). Sin normalización
+    aquí: las entidades quedan crudas hasta el nodo data. Toda falla degrada
+    a ``None`` para no tumbar el grafo. El historial conversacional no
+    participa en la clasificación.
+    """
 
-def _record_intent_event(
-    intent_store: Any,
-    state: AgentState,
-    classification: Optional[ClassificationResult],
-    intent_info: Optional[Dict[str, Any]],
-) -> None:
-    if not intent_store or not hasattr(intent_store, "record"):
-        return
-    session_id = state.get("session_id")
-    turn_id = state.get("user_turn_id")
-    if not session_id or turn_id is None:
-        return
-    payload = intent_info if isinstance(intent_info, dict) else {}
-    raw_intent = payload.get("intent")
-    if not raw_intent and classification:
-        raw_intent = getattr(classification, "intent", None)
-    intent = str(raw_intent).strip() if raw_intent else ""
-    if not intent:
-        return
-    score_raw = payload.get("score")
-    if score_raw is None and classification and getattr(classification, "confidence", None) is not None:
-        score_raw = classification.confidence
-    try:
-        score = float(score_raw) if score_raw is not None else 1.0
-    except (TypeError, ValueError):
-        score = 1.0
-    spans = payload.get("spans") or []
-    base_entities = payload.get("entities") or {}
-    entities = dict(base_entities) if isinstance(base_entities, dict) else {}
-    intent_raw = payload.get("intent_raw") or {}
-    predict_raw = payload.get("predict_raw") or {}
-    extra_jointbert: Dict[str, Any] = {}
-    if classification:
-        if getattr(classification, "intent", None):
-            extra_jointbert["raw_intent"] = classification.intent
-        if getattr(classification, "confidence", None) is not None:
-            extra_jointbert["confidence"] = classification.confidence
-        if getattr(classification, "entities", None):
-            extra_jointbert["entities"] = classification.entities
-        if getattr(classification, "normalized", None):
-            extra_jointbert["normalized"] = classification.normalized
-        if not intent_raw and getattr(classification, "intent_raw", None):
-            intent_raw = getattr(classification, "intent_raw")
-        if not predict_raw and getattr(classification, "predict_raw", None):
-            predict_raw = getattr(classification, "predict_raw")
-    if extra_jointbert:
-        entities = dict(entities)
-        entities["jointbert"] = extra_jointbert
-    try:
-        intent_store.record(
-            session_id,
-            intent,
-            score,
-            spans=spans,
-            entities=entities,
-            turn_id=int(turn_id),
-            intent_raw=intent_raw,
-            predict_raw=predict_raw,
-        )
-    except Exception:
-        logger.debug("[GRAPH] Unable to persist intent event", exc_info=True)
-
-
-def make_classify_node(
-    intent_store: Any,
-    classify_fn: Callable[[str, Optional[List[Dict[str, str]]]], Tuple[ClassificationResult, str]],
-    intent_info_builder: Callable[[Optional[ClassificationResult]], Optional[Dict[str, Any]]],
-):
-    def classify_node(state: AgentState) -> AgentState:
+    # Retorna un update parcial del estado (patrón LangGraph), no el AgentState completo.
+    def classify_node(state: AgentState) -> Dict[str, Any]:
         question = state.get("question", "")
-        history = state.get("conversation_history")
         try:
-            classification, history_text = classify_fn(question, history)
+            classification = classify_question(question)
         except Exception:
-            logger.exception("[GRAPH] classify_question_with_history failed")
+            logger.exception("[GRAPH] classify_question failed")
             classification = None
-            history_text = ""
-        if not isinstance(history_text, str):
-            history_text = ""
-        if not history_text:
-            history_text = _build_history_text_from_turns(history)
         try:
-            intent_info = intent_info_builder(classification)
+            intent_info = build_intent_info(classification)
         except Exception:
             logger.exception("[GRAPH] build_intent_info failed")
             intent_info = None
-        _record_intent_event(intent_store, state, classification, intent_info)
         return {
             "classification": classification,
-            "history_text": history_text,
             "intent_info": intent_info,
         }
 

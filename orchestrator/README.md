@@ -71,7 +71,7 @@ flowchart LR
 | Ruta | Rol principal |
 | --- | --- |
 | `graph/` | Define `AgentState`, nodos LangGraph y utilidades de streaming. |
-| `classifier/` | Clasificación vía API remota `PREDICT_URL` (`classifier_agent.py`) + store de intents por sesión. |
+| `classifier/` | Clasificación vía API remota `PREDICT_URL` (`classifier_agent.py`). |
 | `catalog/` | Declaración de intents y helpers para expandir patrones JSON. |
 | `rules/` | Reglas de negocio del post-clasificador (Rule01–Rule18). Las reglas de ruteo regex (Rule05/06/Greeting) fueron reemplazadas por el router de árbol. Ver [README](./rules/README.md). |
 | `data/` | Flujo de series BCCh: prompts, fetch, tablas, markers, follow-ups. |
@@ -96,7 +96,7 @@ flowchart LR
 - **Datos BCCh**: `BCCH_USER`, `BCCH_PASS`, `USE_REDIS_CACHE`, `REDIS_URL`, `REDIS_SERIES_TTL`.
 - **Memoria**: `PG_DSN`, `REQUIRE_PG_MEMORY`, `LANGGRAPH_CHECKPOINT_NS`, `MEMORY_MAX_TURNS_PROMPT`,
   `MEMORY_MAX_TURNS_STORE`.
-- **Logging**: `RUN_MAIN_LOG`, `LOG_LEVEL`, `LOG_EXPOSE_API_LINKS`, `THROTTLED_PG_LOG_PERIOD`.
+- **Logging**: `LOG_LEVEL`, `LOG_EXPOSE_API_LINKS`, `THROTTLED_PG_LOG_PERIOD`.
 
 ## Almacenamiento (Postgres + Redis)
 
@@ -107,7 +107,6 @@ id: 9325cb89-430d-4267-bf7e-42748511f627
 ---
 erDiagram
 SESSION_FACTS ||--o{ SESSION_TURNS : "session_id"
-SESSION_FACTS ||--o{ INTENTS : "session_id"
 SESSION_FACTS ||--o{ SHORT_TERM_TURNS : "session_id"
 SESSION_FACTS ||--o{ CHECKPOINTS : "thread_id"
 
@@ -131,18 +130,6 @@ SHORT_TERM_TURNS {
     string session_id
     string role
     string content
-    timestamptz ts
-}
-
-INTENTS {
-    uuid id PK
-    string session_id
-    int turn_id
-    string intent
-    float score
-    jsonb spans
-    jsonb entities
-    string model_version
     timestamptz ts
 }
 
@@ -214,7 +201,6 @@ SERIES_EMBEDDINGS {
    o preferencias del usuario.
 - **session_turns**: historial persistente (role/content/metadata) para ventanas de contexto.
 - **short_term_turns**: almacenamiento rápido de turnos de baja latencia (sidecar) para debugging.
-- **intents**: histórico del IntentStore (intents, score, spans, entities) por sesión/turno.
 - **checkpoints, checkpoint_blobs, checkpoint_writes, checkpoint_migrations**: tablas del
    checkpointer LangGraph para reanudar el estado del grafo.
 - **series_metadata**: catálogo de series BCCh normalizado (metadata + extra JSON).

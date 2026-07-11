@@ -1,7 +1,14 @@
 import types
 
 from orchestrator.graph import agent_graph as ag
-from orchestrator.classifier.intent_memory import IntentRecord
+from orchestrator.graph.nodes import classify as classify_mod
+from orchestrator.graph.nodes import router as router_mod
+from orchestrator.classifier.models import (
+    ClassificationResult,
+    EntitySignals,
+    RoutingSignals,
+    SeriesSignals,
+)
 
 
 class DummyChunk:
@@ -50,66 +57,24 @@ def test_ingest_node_captures_user_turn_id(monkeypatch):
     assert result["user_turn_id"] == 42
 
 
-def test_classify_node_persists_intent_event(monkeypatch):
-    class StubStore:
-        def __init__(self):
-            self.calls = []
+def test_classify_node_populates_state(monkeypatch):
+    """El nodo classify solo trae la clasificación cruda y el intent_info base."""
 
-        def record(
-            self,
-            session_id,
-            intent,
-            score,
-            *,
-            spans=None,
-            entities=None,
-            intent_raw=None,
-            predict_raw=None,
-            turn_id=0,
-            model_version=None,
-        ):
-            self.calls.append(
-                {
-                    "session_id": session_id,
-                    "intent": intent,
-                    "score": score,
-                    "spans": spans or [],
-                    "entities": entities or {},
-                    "intent_raw": intent_raw or {},
-                    "predict_raw": predict_raw or {},
-                    "turn_id": turn_id,
-                }
-            )
-
-    stub_store = StubStore()
-    monkeypatch.setattr(ag, "_INTENT_STORE", stub_store, raising=False)
-
-    def fake_classify(question, history):
-        return types.SimpleNamespace(query_type="DATA"), "hist"
+    def fake_classify(question):
+        return ClassificationResult()
 
     def fake_build_intent_info(cls):
-        return {
-            "intent": "ask_data",
-            "score": 0.75,
-            "spans": [{"text": "foo", "label": "O", "start": 0, "end": 3}],
-            "entities": {"domain": "IMACEC"},
-            "intent_raw": {"intent": "ask_data", "source": "router"},
-            "predict_raw": {"entities": {"domain": ["IMACEC"]}},
-        }
-    monkeypatch.setattr(ag, "classify_question_with_history", fake_classify)
-    monkeypatch.setattr(ag, "build_intent_info", fake_build_intent_info)
+        return {"intent": "unknown", "score": 0.0}
 
+    monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
+    monkeypatch.setattr(classify_mod, "build_intent_info", fake_build_intent_info)
+
+    classify_node = classify_mod.make_classify_node()
     state = {"question": "hola", "history": [], "session_id": "sess-2", "user_turn_id": 99}
-    ag.classify_node(state)
+    result = classify_node(state)
 
-    assert len(stub_store.calls) == 1
-    call = stub_store.calls[0]
-    assert call["session_id"] == "sess-2"
-    assert call["intent"] == "ask_data"
-    assert call["turn_id"] == 99
-    assert call["entities"] == {"domain": "IMACEC"}
-    assert call["intent_raw"] == {"intent": "ask_data", "source": "router"}
-    assert call["predict_raw"] == {"entities": {"domain": ["IMACEC"]}}
+    assert isinstance(result["classification"], ClassificationResult)
+    assert result["intent_info"] == {"intent": "unknown", "score": 0.0}
 
 
 def test_router_node_routes_with_tree_scores(monkeypatch):
@@ -122,18 +87,25 @@ def test_router_node_routes_with_tree_scores(monkeypatch):
     for var in ("ROUTER_TAU_MACRO", "ROUTER_TAU_SCOPE", "ROUTER_TAU_TYPE"):
         monkeypatch.delenv(var, raising=False)
 
-    classification = types.SimpleNamespace(
-        router_scores={
-            "macro": 0.95,
-            "scope": 0.9,
-            "data": 0.1,
-            "metodologia": 0.85,
-            "calendario": 0.05,
-        },
-        normalized={"indicator": "pib"},
+    classification = ClassificationResult(
+        routing=RoutingSignals(
+            scores={
+                "macro": 0.95,
+                "scope": 0.9,
+                "data": 0.1,
+                "metodologia": 0.85,
+                "calendario": 0.05,
+            }
+        ),
+        # El router consume el NER crudo: la clasificación llega sin
+        # normalizar (la normalización corre en el nodo data).
+        series=SeriesSignals(entities=EntitySignals(raw={"indicator": ["pib"]})),
     )
 
-    result = ag.router_node(
+    # Nodo construido directo con su factory (sin deps): evita que
+    # ag.router_node dispare _ensure_backends() y exija Postgres/Redis reales.
+    router_node = router_mod.make_router_node()
+    result = router_node(
         {
             "question": "como se calcula el pib",
             "session_id": "sess-tree",
@@ -147,5 +119,5 @@ def test_router_node_routes_with_tree_scores(monkeypatch):
     assert result["intent"]["intent_cls"] == "method"
     assert result["intent"]["macro_cls"] == 1
     assert result["intent"]["context_cls"] == "standalone"
-    assert result["entities"][0]["indicator"] == "pib"
+    assert result["entities"][0]["indicator"] == ["pib"]
     assert result["routing_reason"].startswith("metodologia=")

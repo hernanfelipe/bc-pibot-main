@@ -26,9 +26,11 @@ PRIMER valor de PIB/IMACEC deben resolverse en DATA, no en RAG. El head
 ``req_form`` del clasificador es muy confiable, pero la cabeza ``metodologia``
 puede ganar el desempate y mandar "primer PIB/IMACEC" a RAG. Cuando eso pasa
 (``decision=="rag"``) reenrutamos a data leyendo la ENTIDAD ``req_form`` +
-``indicator`` (declarativo, sin regex sobre el texto). El override SOLO actúa
-dentro de scope (rag implica macro y scope superados): nunca rescata un
-chitchat ni un out_of_scope.
+``indicator`` (declarativo, sin regex sobre el texto). Como la clasificación
+llega sin normalizar (eso corre en el nodo data), el indicador se canonicaliza
+aquí con los normalizadores puros por-valor. El override SOLO actúa dentro de
+scope (rag implica macro y scope superados): nunca rescata un chitchat ni un
+out_of_scope.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any, Dict, Optional, Tuple
+
+from orchestrator.normalizer.normalizer import normalize_frequency, normalize_indicator
 
 from ..session import extract_latest_entity_from_history
 from ..state import (
@@ -57,7 +61,7 @@ TAU_TYPE_DEFAULT = 0.5
 # Orden = prioridad de desempate (empate exacto lo gana la más específica).
 _TYPE_HEADS = ("calendario", "data", "metodologia")
 _TYPE_DECISION = {"calendario": "rag", "data": "data", "metodologia": "rag"}
-# Etiquetas derivadas para IntentEnvelope / intent_store / memoria.
+# Etiquetas derivadas para IntentEnvelope / memoria.
 _TYPE_INTENT_LABEL = {"calendario": "calendar", "data": "value", "metodologia": "method"}
 
 # Casos del nodo fallback unificado: determinan comportamiento y prompt.
@@ -171,7 +175,8 @@ def resolve_tree_route(
 def _extract_scores_from_state(state: AgentState) -> Dict[str, Any]:
     classification = state.get("classification")
     if classification is not None:
-        raw = getattr(classification, "router_scores", None)
+        routing = getattr(classification, "routing", None)
+        raw = getattr(routing, "scores", None)
         if isinstance(raw, dict) and raw:
             return raw
     intent_info = state.get("intent_info")
@@ -191,19 +196,38 @@ def _is_empty_value(value: Any) -> bool:
 
 
 def _extract_req_form_label(classification: Any) -> str:
-    """Label de la cabeza ``req_form`` (dict con 'label' o str), en minúsculas."""
-    raw = getattr(classification, "req_form", None)
-    if isinstance(raw, dict):
-        raw = raw.get("label")
+    """Label del head ``req_form`` (series.req_form.label), en minúsculas."""
+    series = getattr(classification, "series", None)
+    raw = getattr(getattr(series, "req_form", None), "label", None)
     return str(raw or "").strip().lower()
 
 
-def _first_indicator(normalized: Dict[str, Any]) -> str:
-    """Primer indicador no vacío del NER normalizado (lista o escalar)."""
-    value = normalized.get("indicator")
+def _first_entity_value(entities: Dict[str, Any], key: str) -> Optional[str]:
+    """Primer valor no vacío de un slot NER crudo (lista o escalar)."""
+    value = entities.get(key)
     if isinstance(value, (list, tuple)):
         value = next((v for v in value if v), None)
-    return str(value or "").strip().lower()
+    text = str(value or "").strip()
+    return text or None
+
+
+def _canonical_indicator(raw_entities: Dict[str, Any]) -> str:
+    """Indicador canónico (pib/imacec) desde los spans NER crudos.
+
+    La clasificación llega sin normalizar (eso corre en el nodo data), así
+    que para el override earliest canonicalizamos solo el indicador con los
+    normalizadores puros por-valor. Sin span explícito, ``normalize_indicator``
+    infiere desde la frecuencia (misma inferencia que hace el normalizador
+    completo downstream).
+    """
+    raw_indicator = _first_entity_value(raw_entities, "indicator")
+    raw_frequency = _first_entity_value(raw_entities, "frequency")
+    try:
+        frequency = normalize_frequency(raw_frequency)
+        return str(normalize_indicator(raw_indicator, frequency) or "").strip().lower()
+    except Exception:  # pragma: no cover - defensivo, no debe tumbar el ruteo
+        logger.debug("[ROUTER_NODE] canonical indicator failed", exc_info=True)
+        return ""
 
 
 def make_router_node():
@@ -222,11 +246,15 @@ def make_router_node():
                 question[:120],
             )
 
-        # --- Entidades: NER del turno actual + backfill desde el historial ---
+        # --- Entidades: NER crudo del turno actual + backfill desde el historial ---
+        # La clasificación trae solo señales crudas (la normalización corre en
+        # el nodo data), por lo que aquí se trabaja sobre entities.raw.
         classification = state.get("classification")
-        normalized: Dict[str, Any] = {}
-        if classification is not None and isinstance(getattr(classification, "normalized", None), dict):
-            normalized = classification.normalized
+        raw_entities: Dict[str, Any] = {}
+        series = getattr(classification, "series", None) if classification is not None else None
+        entity_signals = getattr(series, "entities", None)
+        if isinstance(getattr(entity_signals, "raw", None), dict):
+            raw_entities = entity_signals.raw
 
         # --- Override determinístico "primer dato" (req_form=earliest) ---------
         # Reenruta a DATA las consultas por el primer PIB/IMACEC que la cabeza
@@ -235,7 +263,7 @@ def make_router_node():
         # que implica macro y scope superados). Ver docstring del módulo.
         if decision == "rag":
             req_form_label = _extract_req_form_label(classification)
-            indicator_label = _first_indicator(normalized)
+            indicator_label = _canonical_indicator(raw_entities) if req_form_label == "earliest" else ""
             if req_form_label == "earliest" and indicator_label in ("pib", "imacec"):
                 logger.info(
                     "[ROUTER_NODE] Earliest override: rag->data "
@@ -270,10 +298,12 @@ def make_router_node():
             primary_entity.setdefault(key, None)
 
         # El NER del turno actual pisa el backfill (overwrite=True): la
-        # pregunta vigente manda sobre lo heredado de la memoria.
+        # pregunta vigente manda sobre lo heredado de la memoria. Se mergean
+        # los spans crudos: los valores canónicos existen recién en el nodo
+        # data, después de normalizar.
         current_fields: Dict[str, Any] = {}
         for key in ("indicator", "activity", "seasonality", "region", "period", "frequency"):
-            value = normalized.get(key)
+            value = raw_entities.get(key)
             if not _is_empty_value(value):
                 current_fields[key] = value
         if current_fields:

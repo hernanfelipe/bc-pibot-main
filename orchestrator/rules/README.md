@@ -231,3 +231,4 @@ renombrado, sincronizar con ese validador de contrato.
 - [README del clasificador](../classifier/README.md)
 - [README del nodo de datos](../data/README.md)
 - [Reglas de negocio (visión de flujo)](../../docs/BUSINESS_RULES_README.md)
+- [Reglas fuera de este paquete (inventario + plan de migración)](../../docs/REGLAS_FUERA_DE_RULES.md)

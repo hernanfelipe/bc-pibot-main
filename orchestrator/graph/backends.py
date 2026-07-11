@@ -6,7 +6,6 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from orchestrator.classifier.intent_store import IntentStoreBase, create_intent_store
 from orchestrator.llm.llm_adapter import LLMAdapter, build_llm
 from orchestrator.memory.memory_adapter import MemoryAdapter
 from orchestrator.rag.rag_factory import create_retriever
@@ -99,14 +98,6 @@ def _safe_retriever():
         return None
 
 
-def _safe_intent_store() -> Optional[IntentStoreBase]:
-    try:
-        return create_intent_store()
-    except Exception:
-        logger.exception("[GRAPH] IntentStore initialization failed")
-        return None
-
-
 def _safe_llm(*, retriever=None, mode: str = "rag") -> Optional[LLMAdapter]:
     try:
         return build_llm(streaming=True, retriever=retriever, mode=mode)
@@ -118,7 +109,6 @@ def _safe_llm(*, retriever=None, mode: str = "rag") -> Optional[LLMAdapter]:
 __all__ = [
     "_safe_memory_adapter",
     "_safe_retriever",
-    "_safe_intent_store",
     "_safe_llm",
     "_InProcessMemoryAdapter",
 ]

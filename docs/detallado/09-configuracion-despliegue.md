@@ -52,12 +52,11 @@ Constantes a nivel de módulo consumidas por el resto del código (`PREDICT_URL`
 | | `ROUTER_TAU_TYPE` | 0.5 | Nivel 3: piso para data/metodologia/calendario; ninguna ⇒ fallback |
 | Datos BDE | `BDE_USER`/`BDE_PASS` (alias `BCCH_USER`/`BCCH_PASS`) | — | API SieteRestWS (ingesta) |
 | | `BDE_BASE_URL`, `BDE_TIMEOUT_SEC` | URL oficial / 15 | |
-| Memoria | `PG_DSN` | `postgresql://postgres:postgres@localhost:5432/pibot` | Turnos, facts, intents, checkpoints |
+| Memoria | `PG_DSN` | `postgresql://postgres:postgres@localhost:5432/pibot` | Turnos, facts, checkpoints |
 | | `PG_FORCE_LOCALHOST` | **1** | Si 1, ignora `PG_DSN` y usa localhost (poner **0** en Docker/K8s) |
 | | `REQUIRE_PG_MEMORY` | 0 | 1 ⇒ sin Postgres el backend no levanta |
 | | `MEMORY_MAX_TURNS_PROMPT` / `_STORE` | 8 / 200 | Ventana LLM / tope fallback |
 | | `LANGGRAPH_CHECKPOINT_NS`, `LANGGRAPH_AUTO_SETUP`, `PG_POOL_SIZE` | memory / 1 / 5 | Checkpointer |
-| Intents | `INTENT_TABLE`, `INTENT_TTL_DAYS`, `INTENT_TTL_SECONDS` | intents / — / — | Intent store PG/Redis |
 | RAG | `RAG_ENABLED`, `RAG_BACKEND` | true / pgvector | Retriever |
 | | `RAG_PGVECTOR_URL` (o `PG_DSN`), `RAG_PGVECTOR_COLLECTION` | — / methodology | PGVector |
 | | `RAG_TOP_K`, `RAG_CONTEXT_MAX_CHARS` | 20 / 8000 | Recuperación |
@@ -66,8 +65,7 @@ Constantes a nivel de módulo consumidas por el resto del código (`PREDICT_URL`
 | Redis | `REDIS_URL`, `USE_REDIS_CACHE` | — / true | Intent store fallback + capa legacy de series |
 | Backend | `BACKEND_PORT`, `CORS_ORIGINS`, `LOG_LEVEL` | 8512 / localhost:8513,3000 / INFO | FastAPI |
 | | `SSL_VERIFY` | true | §1.2 |
-| Otros | `RUN_MAIN_LOG` | run_main.log | Log en fichero del clasificador |
-| | `STREAM_CHUNK_LOGS` | 0 | Log de cada chunk (debug) |
+| Otros | `STREAM_CHUNK_LOGS` | 0 | Log de cada chunk (debug) |
 | | `INGEST_ON_START` | 0 | **Declarada pero no cableada** (la ingesta ocurre en build, ver [05 §4](05-pipeline-datos.md#4-dónde-y-cuándo-se-genera-el-data_store)) |
 
 `.env.example` es la plantilla mínima; el configmap de K8s (`k8s/configmap.yaml`) muestra la combinación de producción (Azure ON, `REQUIRE_PG_MEMORY=true`, `PREDICT_URL=http://pibert-api/predict`, `SSL_VERIFY=false`).

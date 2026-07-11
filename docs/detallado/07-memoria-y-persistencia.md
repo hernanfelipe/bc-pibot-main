@@ -11,7 +11,6 @@ PIBot mantiene contexto entre turnos con varias capas de persistencia sobre Post
 | `orchestrator/memory/memory_adapter.py` | Turnos, facts, checkpoints, saver LangGraph |
 | `orchestrator/graph/session.py` | Snapshot del `AgentState` (ver [01 §5](01-grafo-langgraph.md#5-estado-entre-turnos-sessionpy)) |
 | `orchestrator/graph/suggestions.py` | Generación de preguntas sugeridas |
-| `orchestrator/classifier/intent_store.py` | Historial de intents (ver [02 §5](02-clasificacion-y-ruteo.md#5-persistencia-de-intents-intent_store)) |
 | `usrfb/` | Feedback 👍/👎 |
 | `cron/cleanup.sql` | Retención de datos |
 
@@ -34,18 +33,6 @@ erDiagram
         jsonb facts "clasificacion + perfil + session_payload"
         timestamp updated_at
     }
-    intents {
-        uuid id PK
-        text session_id
-        int turn_id
-        text intent
-        double score
-        jsonb spans
-        jsonb entities
-        jsonb intent_raw "routing del clasificador"
-        jsonb predict_raw "interpretation completa"
-        timestamptz ts
-    }
     user_feedback {
         serial id PK
         varchar session_id
@@ -60,14 +47,13 @@ erDiagram
         text thread_id "session_id"
         jsonb checkpoint "incluye agent_state snapshot"
     }
-    session_turns ||--o{ intents : "session_id + turn_id"
     session_turns ||--o{ user_feedback : "session_id"
     checkpoints ||--|| session_facts : "session_id"
 ```
 
-`checkpoints` (+ `checkpoint_blobs`, `checkpoint_writes`) son las tablas del `PostgresSaver` de LangGraph; el resto las crea el propio código con `CREATE TABLE IF NOT EXISTS` (`memory_adapter.py:235`, `:346`; `intent_store.py:166`; `usrfb/store.py:16`). `tools/setup_memory_tables.py` permite crearlas explícitamente.
+`checkpoints` (+ `checkpoint_blobs`, `checkpoint_writes`) son las tablas del `PostgresSaver` de LangGraph; el resto las crea el propio código con `CREATE TABLE IF NOT EXISTS` (`memory_adapter.py:235`, `:346`; `usrfb/store.py:16`). `tools/setup_memory_tables.py` permite crearlas explícitamente. (La tabla `intents` del antiguo intent_store fue eliminada del código; instancias legacy pueden conservarla en la BD.)
 
-Retención: `cron/cleanup.sql` purga checkpoints y turnos > 30 días, facts e intents > 90 días, y hace `VACUUM ANALYZE` — pensado para ejecutarse como job programado en la infraestructura de `bc-pibot-db`.
+Retención: `cron/cleanup.sql` purga checkpoints y turnos > 30 días, facts (e `intents` legacy) > 90 días, y hace `VACUUM ANALYZE` — pensado para ejecutarse como job programado en la infraestructura de `bc-pibot-db`.
 
 ---
 
@@ -104,7 +90,6 @@ sequenceDiagram
     participant G as grafo (fin de turno)
     participant M as memory_node
     participant MA as MemoryAdapter (PG)
-    participant IS as intent_store
 
     G->>M: state (output, intent, entities, ...)
     M->>M: extract_chart_metadata_from_output(output)
@@ -114,7 +99,7 @@ sequenceDiagram
         M->>MA: set_facts(session, session_payload += perfil/preferencias)
     end
     M->>MA: save_checkpoint(session, {agent_state: snapshot})
-    M->>IS: (lectura) contexto para sugerencias
+    M->>M: generate_suggested_questions(state.entities)
     M-->>G: output + "\n\n##FOLLOWUP_START...##FOLLOWUP_END"
 ```
 
@@ -155,12 +140,11 @@ Router FastAPI dedicado montado en el backend (`backend/main.py:55-56`): `POST /
 
 1. El frontend genera/recuerda un `session_id` (UUID) y lo envía en cada request; si falta, el backend crea uno y lo devuelve en el evento `done`.
 2. `ingest` registra el turno del usuario, carga ventana (8 turnos) + snapshot previo.
-3. `classify` registra el intent del turno (tabla `intents`).
-4. El nodo terminal responde; `memory` persiste todo y decora con followups.
-5. La sesión no expira en el backend: la limpieza es por retención (`cron/cleanup.sql`) o explícita (`MemoryAdapter.clear_session`).
+3. El nodo terminal responde; `memory` persiste todo y decora con followups.
+4. La sesión no expira en el backend: la limpieza es por retención (`cron/cleanup.sql`) o explícita (`MemoryAdapter.clear_session`).
 
 ## Documentos relacionados
 
 - [01 · Grafo LangGraph](01-grafo-langgraph.md) — checkpointer y snapshot de estado.
-- [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md) — cómo el followup consume `intents`.
+- [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md) — clasificación cruda y árbol de ruteo.
 - README existente: [`orchestrator/memory/README.md`](../../orchestrator/memory/README.md) · [`docs/FOLLOWUP_SUGGESTIONS.md`](../FOLLOWUP_SUGGESTIONS.md).

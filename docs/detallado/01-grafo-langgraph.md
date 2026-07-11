@@ -74,7 +74,6 @@ classDiagram
         session_id: str
         user_turn_id: int
         classification: ClassificationResult
-        history_text: str
         intent_info: Dict
         intent: IntentEnvelope
         entities: List~EntityPayload~
@@ -118,7 +117,7 @@ Campos clave y quién los escribe:
 | `question`, `session_id`, `context`, `conversation_history` | `ingest` | Pregunta saneada, id de sesión (o `graph-<uuid>` si no vino), ventana de historial desde memoria |
 | `history` | `ingest` | **Snapshot del `AgentState` del turno anterior** cargado desde el checkpoint (ver §5) |
 | `user_turn_id` | `ingest` | Id del turno insertado en `session_turns` (Postgres) |
-| `classification`, `history_text`, `intent_info` | `classify` | `ClassificationResult` tipado (incluye `router_scores` del setfit) + dict serializable |
+| `classification`, `intent_info` | `classify` | `ClassificationResult` tipado (incluye `router_scores` del setfit) + dict serializable |
 | `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag de calendario + caso del fallback + sobre de intents + entidades enriquecidas |
 | `output` | nodo terminal y luego `memory` | Texto final (memory le agrega el bloque `##FOLLOWUP_*`) |
 | `parsed_point`, `parsed_range`, `series`, `data_classification` | `data` | Trazabilidad de la consulta de datos (período puntual/rango, serie objetivo, entidades post-reglas) |
@@ -190,12 +189,12 @@ Cada nodo se crea con una **factory** `make_*_node(...)` que recibe sus dependen
 | Factory (módulo `orchestrator/graph/nodes/`) | Dependencias inyectadas |
 |---|---|
 | `make_ingest_node(memory_adapter)` (`ingest.py`) | Memoria conversacional |
-| `make_classify_node(intent_store, classify_fn, intent_info_builder)` (`classify.py`) | Intent store + funciones del clasificador |
+| `make_classify_node()` (`classify.py`) | — (las funciones del clasificador se importan directo del módulo) |
 | `make_router_node()` (`router.py`) | — (árbol de decisión puro; umbrales por env `ROUTER_TAU_*`) |
 | `make_data_node(memory_adapter)` (`data.py`) | Memoria (reservado) |
 | `make_rag_node(llm_adapter)` (`rag.py`) | `LLMAdapter` modo `rag` con retriever |
 | `make_fallback_node(llm_adapter)` (`fallback.py`) | `LLMAdapter` (usa solo su `_chat`) — nodo unificado de 3 casos, genera sin memoria y con salida sanitizada |
-| `make_memory_node(memory_adapter, intent_store)` (`memory.py`) | Memoria + intent store |
+| `make_memory_node(memory_adapter)` (`memory.py`) | Memoria |
 
 `build_graph()` (`agent_graph.py:114-158`) hace el cableado completo: crea los nodos con los backends singleton, agrega aristas fijas y la condicional, y compila con checkpointer:
 
@@ -232,7 +231,7 @@ Este snapshot es hoy el único sustrato multi-turno: el *follow-up* explícito (
 | `_RETRIEVER` | `_safe_retriever()` → `create_retriever()` (PGVector→FAISS→Chroma) | `None` (RAG degradado) |
 | `_RAG_LLM` | `_safe_llm(retriever=_RETRIEVER, mode="rag")` | `None` (el nodo responde mensaje de error) |
 | `_FALLBACK_LLM` | `_safe_llm(retriever=None, mode="fallback")` | `None` |
-| `_INTENT_STORE` | `_safe_intent_store()` → Postgres → Redis → memoria | `None` |
+| `_INTENT_STORE` | `_safe_classify_store()` → Postgres → Redis → memoria | `None` |
 
 Detalles de `_safe_memory_adapter` (`backends.py:71-91`) que afectan la operación:
 

@@ -28,7 +28,7 @@ Versión actual: `0.4.x`. El proyecto está migrando de un monolito Streamlit a 
 | **Clasificación** | Modelo **JointBERT** local (servicio `intent-api`) + heurísticas deterministas |
 | **Datos** | API de series BCCh (BDE), con cache en **Redis** |
 | **RAG** | **PGVector** (también FAISS / Azure AI Search), embeddings OpenAI |
-| **Memoria/Estado** | **PostgreSQL** (pgvector): `session_facts`, `session_turns`, `intents` + checkpoints LangGraph |
+| **Memoria/Estado** | **PostgreSQL** (pgvector): `session_facts`, `session_turns` + checkpoints LangGraph |
 | **Infra** | Docker Compose; Postgres/Redis viven en repo separado `bc-pibot-db` |
 
 ---
@@ -95,7 +95,7 @@ El backend ejecuta el grafo en un thread y reenvía los canales `custom` (chunks
 
 ## 6. Persistencia
 
-- **PostgreSQL**: memoria estructurada por sesión (`session_facts`), historial (`session_turns`), histórico de intents (`intents`), catálogo de series (`series_metadata`), embeddings (`series_embeddings`) y tablas de checkpoint de LangGraph.
+- **PostgreSQL**: memoria estructurada por sesión (`session_facts`), historial (`session_turns`), catálogo de series (`series_metadata`), embeddings (`series_embeddings`) y tablas de checkpoint de LangGraph.
 - **Redis**: cache de respuestas de la API BCCh con clave `bcch:series:{id}:{firstdate}:{lastdate}:{freq}:{agg}`.
 
 ---
