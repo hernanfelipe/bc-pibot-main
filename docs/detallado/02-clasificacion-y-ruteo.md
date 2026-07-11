@@ -114,7 +114,7 @@ sequenceDiagram
 
     CN->>API: POST {"text": pregunta}
     API-->>CN: routing + interpretation (heads + NER)
-    CN->>CN: ClassificationResult (crudo) + intent_info
+    CN->>CN: ClassificationResult (crudo)
     Note over CN,DN: router decide la rama con routing.scores (sin normalizar)
     DN->>NR: normalize_classification → normalize_entities(entities, calc_mode, req_form, intents)
     NR-->>DN: entities_normalized (canónicas + period rango ISO)
@@ -182,7 +182,7 @@ Al final, el nodo:
 
 - escribe `intent = {macro_cls (derivado de τ_macro), intent_cls (tabla §3.1), context_cls='standalone', context_mode:=decision}` — mantiene el contrato que consumen memoria e intent store;
 - fusiona en `entities[0]` la entidad del turno previo (`extract_latest_entity_from_history`: indicator, activity, seasonality, region, investment, price, frequency, period) **sin sobreescribir**, y encima aplica los **spans NER crudos** (`entities.raw`) del turno actual **con sobreescritura** — la pregunta vigente manda sobre lo heredado; los valores canónicos existen recién tras normalizar en el nodo DATA;
-- publica en el state: `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores` e `intent_info` enriquecido (el nodo RAG lee `calendar_intent` de ahí; el nodo fallback lee `fallback_case`).
+- publica en el state: `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores` y el envelope `intent` (el nodo RAG lee `calendar_intent`; el nodo fallback lee `fallback_case`).
 
 La arista condicional del grafo (`_route_from_router`, `agent_graph.py`) solo valida la decisión contra el conjunto `{data, rag, fallback, out_of_scope}`; cualquier valor desconocido cae a `fallback`.
 

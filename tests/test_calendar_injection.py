@@ -132,13 +132,13 @@ class _DummyRetriever:
 
 
 def test_calendar_injected_into_system_prompt_when_router_flags_it(freeze_early_2026):
-    """La inyección se activa con intent_info['calendar_intent'] (cabeza
-    ``calendario`` del router de árbol); ya no depende de regex sobre el texto."""
+    """La inyección se activa con calendar_intent=True (cabeza ``calendario``
+    del router de árbol); ya no depende de regex sobre el texto."""
     adapter = LLMAdapter(streaming=False, retriever=_DummyRetriever(), mode="rag")
     msgs = adapter._build_messages(
         "cuando se publica el proximo pib",
         history=[],
-        intent_info={"calendar_intent": True},
+        calendar_intent=True,
     )
     system_text = msgs[0].content if hasattr(msgs[0], "content") else str(msgs[0])
     assert "CALENDARIO DE PUBLICACIONES ESTADÍSTICAS 2026" in system_text
@@ -151,7 +151,6 @@ def test_calendar_not_injected_without_router_flag():
     msgs = adapter._build_messages(
         "cuando se publica el proximo pib",
         history=[],
-        intent_info={},
     )
     system_text = msgs[0].content if hasattr(msgs[0], "content") else str(msgs[0])
     assert "CALENDARIO DE PUBLICACIONES" not in system_text
@@ -164,7 +163,7 @@ def test_rag_node_fixes_calendar_url_in_output():
     old = "https://www.bcentral.cl/web/banco-central/areas/estadisticas/calendario-de-publicaciones"
 
     class _FakeAdapter:
-        def stream(self, question, history=None, intent_info=None):
+        def stream(self, question, history=None, **kwargs):
             yield f"Consulta el [Calendario]({old})"
 
         def get_last_rag_sources(self):
@@ -193,7 +192,7 @@ def test_rag_node_hides_raw_calendar_url():
     """
 
     class _FakeAdapter:
-        def stream(self, question, history=None, intent_info=None):
+        def stream(self, question, history=None, **kwargs):
             yield f"Puedes verlo aquí:\n{CALENDAR_URL}\nMás datos próximamente."
 
         def get_last_rag_sources(self):
@@ -263,7 +262,7 @@ def test_rag_node_deduplicates_calendar_in_footer():
     """rag_node should remove duplicate calendar from LLM-generated footer."""
 
     class _FakeAdapter:
-        def stream(self, question, history=None, intent_info=None):
+        def stream(self, question, history=None, **kwargs):
             yield (
                 f"El próximo IMACEC es el 04-05-2026.\n"
                 f"Puedes revisar el calendario aquí: [Calendario de Publicaciones 2026]({CALENDAR_URL})\n\n"

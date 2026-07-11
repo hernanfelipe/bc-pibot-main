@@ -166,6 +166,29 @@ def _build_methodology_footer(adapter, calendar_intent: bool = False, max_source
     )
 
 
+def _intent_label_from_state(state: AgentState) -> str:
+    """Label de intención del envelope del router (``intent_cls`` o legacy)."""
+    intent_payload = state.get("intent")
+    if isinstance(intent_payload, dict):
+        return _ensure_text(
+            intent_payload.get("intent_cls") or intent_payload.get("intent")
+        )
+    return _ensure_text(intent_payload)
+
+
+def _entities_from_state(state: AgentState) -> dict:
+    """Entidades de ``classification.series.entities``: normalizadas si el
+    nodo data corrió; crudas (spans NER) en las rutas rag/fallback."""
+    classification = state.get("classification")
+    series = getattr(classification, "series", None) if classification is not None else None
+    signals = getattr(series, "entities", None)
+    normalized = getattr(signals, "normalized", None)
+    if isinstance(normalized, dict) and normalized:
+        return normalized
+    raw = getattr(signals, "raw", None)
+    return raw if isinstance(raw, dict) else {}
+
+
 def _run_llm(
     state: AgentState,
     adapter,
@@ -174,7 +197,6 @@ def _run_llm(
 ):
     question = state.get("question", "")
     history = state.get("conversation_history") or []
-    intent_info = state.get("intent_info")
     if not question:
         text = "No recibí una pregunta para responder."
         _emit_stream_chunk(text, writer)
@@ -186,7 +208,13 @@ def _run_llm(
     collected: List[str] = []
 
     try:
-        for chunk in adapter.stream(question, history=history, intent_info=intent_info):
+        for chunk in adapter.stream(
+            question,
+            history=history,
+            intent_label=_intent_label_from_state(state),
+            entities=_entities_from_state(state),
+            calendar_intent=bool(state.get("calendar_intent")),
+        ):
             chunk_text = _ensure_text(chunk)
             if not chunk_text:
                 continue
@@ -207,26 +235,13 @@ def _run_llm(
     return {"output": "".join(collected)}
 
 
-def _calendar_intent_from_state(state: AgentState) -> bool:
-    if state.get("calendar_intent"):
-        return True
-    intent_info = state.get("intent_info")
-    if isinstance(intent_info, dict) and intent_info.get("calendar_intent"):
-        return True
-    return False
-
-
 def make_rag_node(llm_adapter):
     def rag_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-        intent_payload = state.get("intent")
-        if isinstance(intent_payload, dict):
-            intent = intent_payload.get("intent", "")
-        else:
-            intent = _ensure_text(intent_payload)
+        intent = _intent_label_from_state(state)
         question = state.get("question", "")
         history = state.get("conversation_history", [])
         session_id = state.get("session_id", "")
-        calendar_intent = _calendar_intent_from_state(state)
+        calendar_intent = bool(state.get("calendar_intent"))
 
         logger.info(
             "[RAG_NODE] Iniciando | intent=%s | calendar=%s | question=%s | history_len=%d | session=%s",

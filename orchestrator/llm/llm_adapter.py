@@ -124,17 +124,6 @@ def _build_calendar_text() -> str:
     return "".join(lines)
 
 
-def _calendar_intent_enabled(intent_info: Optional[Dict[str, Any]]) -> bool:
-    """True si el router de árbol marcó la pregunta como intención de calendario.
-
-    Reemplaza al antiguo regex ``_CALENDAR_KEYWORDS``: la señal ahora viene de
-    la cabeza ``calendario`` del clasificador (propagada vía ``intent_info``).
-    """
-    if not isinstance(intent_info, dict):
-        return False
-    return bool(intent_info.get("calendar_intent"))
-
-
 def _first_entity_value(entity: Any) -> str:
     if isinstance(entity, dict):
         for key in ("standard_name", "normalized", "label", "value", "text_normalized"):
@@ -249,35 +238,34 @@ class LLMAdapter:
     def rag_context_is_sufficient(self) -> bool:
         return bool(self._rag_context_sufficient)
 
-    def _build_messages(self, question: str, history: List[Dict[str, str]], intent_info: Optional[Dict[str, Any]]):
+    def _build_messages(
+        self,
+        question: str,
+        history: List[Dict[str, str]],
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ):
+        """Arma los mensajes del chat desde señales explícitas del estado.
+
+        ``intent_label`` viene del envelope del router (``intent_cls``),
+        ``entities`` de ``classification.series.entities`` (normalizadas si el
+        nodo data corrió; crudas en las rutas rag/fallback) y
+        ``calendar_intent`` de la cabeza ``calendario`` del router de árbol.
+        """
         self._last_rag_sources = []
         self._rag_context_sufficient = True
         self._rag_context_chars = 0
         self._rag_docs_count = 0
         system_content = build_system_message(mode=self.mode)
-        if intent_info:
+        if intent_label:
             try:
-                intent = intent_info.get("intent")
-                score = intent_info.get("score")
-                entities = intent_info.get("normalized") or {}
-                spans = intent_info.get("spans") or []
-                system_content += f" Intento detectado: {intent} (confianza {score:.2f}). Entidades: {entities}. Spans: {spans}."
-            except Exception:
-                pass
-        facts = None
-        try:
-            if intent_info and "facts" in intent_info:
-                facts = intent_info["facts"]
-        except Exception:
-            facts = None
-        if facts:
-            try:
-                facts_text = "; ".join(f"{k}: {v}" for k, v in facts.items())
-                system_content += f" Datos conocidos del usuario: {facts_text}."
+                system_content += f" Intento detectado: {intent_label}. Entidades: {entities or {}}."
             except Exception:
                 pass
         # Inyecta el calendario cuando la cabeza `calendario` del router lo marcó
-        if _calendar_intent_enabled(intent_info):
+        if calendar_intent:
             system_content += _build_calendar_text()
         # Knowledge base (RAG) context
         if self._retriever:
@@ -291,10 +279,7 @@ class LLMAdapter:
                 elif "estacional" in qlow or "estacionalidad" in qlow or "see100" in qlow:
                     meta_filter = {"topic": "seasonality"}
                 # Refine filter using detected entities (joint BIO model)
-                try:
-                    ent = intent_info.get("normalized") if intent_info else {}
-                except Exception:
-                    ent = {}
+                ent = entities if isinstance(entities, dict) else {}
                 indicator = _first_entity_value(ent.get("indicator")).lower()
                 if indicator:
                     if "pib" in indicator:
@@ -395,14 +380,28 @@ class LLMAdapter:
         msgs.append(HumanMessage(content=question))
         return msgs
 
-    def stream(self, question: str, history: Optional[List[Dict[str, str]]] = None, intent_info: Optional[Dict[str, Any]] = None) -> Iterable[str]:
+    def stream(
+        self,
+        question: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ) -> Iterable[str]:
         """Yield assistant reply chunks (streaming when backend supports it)."""
         history = history or []
         if not LANGCHAIN_AVAILABLE or init_chat_model is None:
             yield f"Respuesta de prueba a: {question}. (Backend no disponible.)"
             return
         try:
-            msgs = self._build_messages(question, history, intent_info)
+            msgs = self._build_messages(
+                question,
+                history,
+                intent_label=intent_label,
+                entities=entities,
+                calendar_intent=calendar_intent,
+            )
             if self.mode == "rag" and not self._rag_context_sufficient:
                 logger.info(
                     "[LLM_GUARDRAIL] Respuesta segura por evidencia insuficiente | docs=%s chars=%s min_docs=%s min_chars=%s",
@@ -465,13 +464,43 @@ class LLMAdapter:
             logger.exception("LLMAdapter.stream failed")
             yield f"(Error generando) {question}"
 
-    def generate(self, question: str, history: Optional[List[Dict[str, str]]] = None, intent_info: Optional[Dict[str, Any]] = None) -> str:
+    def generate(
+        self,
+        question: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ) -> str:
         """Return full text by joining stream."""
-        return "".join(self.stream(question, history=history or [], intent_info=intent_info))
+        return "".join(
+            self.stream(
+                question,
+                history=history or [],
+                intent_label=intent_label,
+                entities=entities,
+                calendar_intent=calendar_intent,
+            )
+        )
 
     # Alias for compatibility
-    def invoke(self, question: str, history: Optional[List[Dict[str, str]]] = None, intent_info: Optional[Dict[str, Any]] = None):
-        return self.generate(question, history=history, intent_info=intent_info)
+    def invoke(
+        self,
+        question: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ):
+        return self.generate(
+            question,
+            history=history,
+            intent_label=intent_label,
+            entities=entities,
+            calendar_intent=calendar_intent,
+        )
 
 
 def build_llm(

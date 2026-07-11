@@ -1,8 +1,8 @@
 # Clasificación de intents (`orchestrator/classifier/`)
 
 Esta capa convierte cada pregunta del usuario en un `ClassificationResult`
-tipado + un `intent_info` serializable que alimentan al nodo `classify` del
-grafo (y, aguas abajo, al `router` de árbol). La clasificación se realiza
+tipado que alimenta al nodo `classify` del grafo (y, aguas abajo, al `router`
+de árbol y al nodo `data`). La clasificación se realiza
 **vía API remota** (microservicio intent-api expuesto en `PREDICT_URL`), no
 con un modelo local.
 
@@ -10,10 +10,10 @@ con un modelo local.
 - `models.py`: las dataclasses del contrato tipado (`ClassificationResult`,
   `RoutingSignals`, `SeriesSignals`, `EntitySignals`, `HeadPrediction`) que
   consumen los nodos del grafo.
-- `classifier_agent.py`: punto de entrada. Llama a `PREDICT_URL`, parsea el
+- `classifier_agent.py`: punto de entrada. Llama a `PREDICT_URL` y parsea el
   payload crudo a `ClassificationResult` (heads tipados + scores de ruteo +
-  NER crudo) y construye el `intent_info` serializable. **No normaliza**: eso
-  corre en el nodo data (`orchestrator/graph/nodes/data.py::normalize_classification`).
+  NER crudo). **No normaliza**: eso corre en el nodo data
+  (`orchestrator/graph/nodes/data.py::normalize_classification`).
 - `__init__.py`: reexporta la API pública de la capa.
 
 (El antiguo `intent_store.py` — telemetría de intents por turno en PG/Redis —
@@ -31,15 +31,14 @@ intents, se rediseñará grabando el intent resuelto por el router.)
    nodo data; las clases `specific` (activity/region/investment) con entidad
    vacía las maneja el mismo nodo con las instrucciones prevalidadas de
    `orchestrator/data/_instructions.py`.
-5. `build_intent_info(result)` empaqueta el dict que consumen el nodo `intent`
-   y los prompts de datos/RAG.
 
 ## Contrato AgentState
 
-El nodo `classify` deja dos superficies de consumo para el resto del grafo:
-
-- `state["classification"]`: objeto `ClassificationResult` tipado.
-- `state["intent_info"]`: dict serializable para nodos y prompts.
+El nodo `classify` deja una única superficie de consumo para el resto del
+grafo: `state["classification"]`, el objeto `ClassificationResult` tipado.
+Las señales que consumen los prompts (label de intención, entidades, flag de
+calendario) las derivan los nodos rag/fallback desde el estado — no existe un
+dict `intent_info` paralelo.
 
 La respuesta de **`PREDICT_URL`** trae dos bloques relevantes en un único
 payload:
@@ -85,7 +84,7 @@ El nodo `router` ([`router.py`](../graph/nodes/router.py)) lee esos scores con
 Scores ausentes o inválidos ⇒ fallback seguro con log de error.
 
 ### 2) `interpretation` — señales para el nodo DATA
-Se guarda completo en `classification.predict_raw` / `intent_info["predict_raw"]`
+Se guarda completo en `classification.predict_raw`
 y se tipan atajos en `classification.series` (`SeriesSignals`):
 - `series.calc_mode`, `.activity`, `.region`, `.investment`, `.req_form` —
   cada uno un `HeadPrediction(label, confidence)`: **cada head conserva su
@@ -110,7 +109,6 @@ crudas.
 
 ```python
 classification = state.get("classification")
-intent_info = state.get("intent_info") or {}
 
 # Atajos tipados (preferir):
 scores = classification.routing.scores          # ruteo (árbol)
@@ -120,7 +118,7 @@ raw_entities = classification.series.entities.raw
 normalized = classification.series.entities.normalized
 
 # Payload crudo (trazabilidad / instrucciones prevalidadas):
-predict_raw = getattr(classification, "predict_raw", None) or intent_info.get("predict_raw") or {}
+predict_raw = getattr(classification, "predict_raw", None) or {}
 payload_root = predict_raw.get("interpretation") if isinstance(predict_raw.get("interpretation"), dict) else predict_raw
 entities_normalized = payload_root.get("entities_normalized") or {}
 routing_raw = getattr(getattr(classification, "routing", None), "raw", None) or {}

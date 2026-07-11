@@ -208,34 +208,3 @@ def classify_question(question: str) -> ClassificationResult:
         classification.routing.scores,
     )
     return classification
-
-
-def build_intent_info(cls: Optional[ClassificationResult]) -> Optional[Dict[str, Any]]:
-    """Proyecta el resultado del clasificador al intent_info que consume el LLM.
-
-    Solo claves con consumidor real: intent/score/normalized/spans las lee el
-    LLM adapter, entities/intent_raw/predict_raw la telemetría y QA,
-    router_scores el router (lectura de respaldo). Los heads finos viven en
-    ``classification.series`` tipado — los nodos los leen de ahí, no de aquí.
-    """
-    if cls is None:
-        return None
-    try:
-        entity_signals = cls.series.entities
-        routing = cls.routing
-        # intent/score/macro/context definitivos los deriva el nodo router del
-        # árbol y los pisa en intent_info (router.py); aquí van placeholders —
-        # la API 1.1.0 no expone un head fino de intención.
-        return {
-            "intent": "unknown",
-            "score": 0.0,
-            "entities": entity_signals.raw or {},
-            "normalized": entity_signals.normalized or {},
-            "intent_raw": {"routing": routing.raw or {}},
-            "predict_raw": cls.predict_raw or {},
-            "spans": [],
-            "router_scores": routing.scores or {},
-        }
-    except Exception:
-        logger.exception("build_intent_info failed")
-        return None

@@ -150,7 +150,7 @@ def _extract_entities_from_state(
                 return "none"
             lbl = value.label
             return str(lbl).strip().lower() if lbl is not None else None
-        # Tolerancia a payloads dict/str (intent_info serializado, tests).
+        # Tolerancia a payloads dict/str (clasificación serializada del checkpoint, tests).
         if isinstance(value, dict):
             if apply_threshold:
                 conf_raw = value.get("confidence")

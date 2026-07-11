@@ -58,23 +58,19 @@ def test_ingest_node_captures_user_turn_id(monkeypatch):
 
 
 def test_classify_node_populates_state(monkeypatch):
-    """El nodo classify solo trae la clasificación cruda y el intent_info base."""
+    """El nodo classify solo trae la clasificación cruda (única fuente de verdad)."""
 
     def fake_classify(question):
         return ClassificationResult()
 
-    def fake_build_intent_info(cls):
-        return {"intent": "unknown", "score": 0.0}
-
     monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
-    monkeypatch.setattr(classify_mod, "build_intent_info", fake_build_intent_info)
 
     classify_node = classify_mod.make_classify_node()
     state = {"question": "hola", "history": [], "session_id": "sess-2", "user_turn_id": 99}
     result = classify_node(state)
 
     assert isinstance(result["classification"], ClassificationResult)
-    assert result["intent_info"] == {"intent": "unknown", "score": 0.0}
+    assert set(result.keys()) == {"classification"}
 
 
 def test_router_node_routes_with_tree_scores(monkeypatch):

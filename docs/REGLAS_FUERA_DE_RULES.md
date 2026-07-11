@@ -513,7 +513,7 @@ Construcción del enlace BDE del footer (`_helpers.py:200-463`):
 | ID | Regla | Ubicación | Efecto |
 |---|---|---|---|
 | LLM1 | **Calendario 2026 hardcodeado** | `llm_adapter.py:61-94` | `_CALENDAR_2026_ENTRIES`: fechas de publicación IMACEC/PIB/PIB regional embebidas en el código; `_build_calendar_text` (L97-124) filtra solo fechas futuras |
-| LLM2 | Inyección de calendario | `llm_adapter.py:127-135,280-281` | cuando `intent_info["calendar_intent"]` (fijado por el router R1) |
+| LLM2 | Inyección de calendario | `llm_adapter.py` (`_build_messages`) | cuando el parámetro `calendar_intent` es True (leído de `state["calendar_intent"]`, fijado por el router R1) |
 | LLM3 | Filtro RAG por metadatos | `llm_adapter.py:285-309` | keywords pib/imacec/estacionalidad/see100 → `topic`; refinado por entidades |
 | LLM4 | Gate de suficiencia RAG | `llm_adapter.py:40-58,347-350,406-414` | `RAG_MIN_DOCS=1`, `RAG_MIN_CONTEXT_CHARS=250`; si insuficiente → respuesta segura "sin evidencia"; contexto cap 8000 chars |
 | LLM5 | Ventana de historial | `llm_adapter.py:368-384` | últimos 8 turnos; el modo fallback IGNORA historial |

@@ -1,7 +1,6 @@
 """API pública de la capa de clasificación."""
 
 from orchestrator.classifier.classifier_agent import (
-    build_intent_info,
     classify_question,
 )
 from orchestrator.classifier.models import (
@@ -18,6 +17,5 @@ __all__ = [
     "HeadPrediction",
     "RoutingSignals",
     "SeriesSignals",
-    "build_intent_info",
     "classify_question",
 ]

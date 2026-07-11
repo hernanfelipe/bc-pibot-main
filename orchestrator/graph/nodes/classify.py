@@ -1,10 +1,8 @@
 """Classification node for the PIBot LangGraph.
 
-Responsabilidades (y nada más):
-    1. Traer la predicción desde la API (``PREDICT_URL`` vía
-       ``classify_question``).
-    2. Guardar el payload crudo en ``ClassificationResult`` (estado
-       ``classification``) y derivar el ``intent_info`` base.
+Responsabilidad única: traer la predicción desde la API (``PREDICT_URL`` vía
+``classify_question``) y guardar el payload crudo en ``ClassificationResult``
+(estado ``classification``).
 
 Este nodo NO normaliza entidades ni coerciona ``req_form``: eso corre recién
 en el nodo data (``normalize_classification``), que es el único consumidor
@@ -15,12 +13,9 @@ señales crudas.
 from __future__ import annotations
 
 import logging
-from typing import Dict
+from typing import Any, Dict
 
-from orchestrator.classifier.classifier_agent import (
-    build_intent_info,
-    classify_question,
-)
+from orchestrator.classifier.classifier_agent import classify_question
 from ..state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -29,9 +24,10 @@ logger = logging.getLogger(__name__)
 def make_classify_node():
     """Fábrica del nodo CLASSIFY.
 
-    Clasifica la consulta contra ``PREDICT_URL`` (vía ``classify_question``),
-    guarda el resultado crudo en el estado y arma el ``intent_info`` que
-    consumen los nodos LLM (vía ``build_intent_info``). Sin normalización
+    Clasifica la consulta contra ``PREDICT_URL`` (vía ``classify_question``)
+    y guarda el resultado crudo en el estado. ``classification`` es la única
+    fuente de verdad de las señales del modelo: los scores de ruteo los lee
+    el router y los heads finos + NER los lee el nodo data. Sin normalización
     aquí: las entidades quedan crudas hasta el nodo data. Toda falla degrada
     a ``None`` para no tumbar el grafo. El historial conversacional no
     participa en la clasificación.
@@ -45,15 +41,7 @@ def make_classify_node():
         except Exception:
             logger.exception("[GRAPH] classify_question failed")
             classification = None
-        try:
-            intent_info = build_intent_info(classification)
-        except Exception:
-            logger.exception("[GRAPH] build_intent_info failed")
-            intent_info = None
-        return {
-            "classification": classification,
-            "intent_info": intent_info,
-        }
+        return {"classification": classification}
 
     return classify_node
 

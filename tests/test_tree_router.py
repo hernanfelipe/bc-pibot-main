@@ -193,7 +193,6 @@ def _state(
     return {
         "question": question,
         "classification": classification,
-        "intent_info": {"intent": "unknown", "score": 0.0},
         "entities": [],
         "history": history,
     }
@@ -216,9 +215,7 @@ def test_router_node_routes_data_and_builds_envelope():
     # recién tras normalizar en el nodo data.
     assert primary["indicator"] == ["pib"]
     assert primary["period"] == ["2024"]
-    info = out["intent_info"]
-    assert info["router_scores"]["data"] == 0.9
-    assert info["routing_reason"] == out["routing_reason"]
+    assert out["router_scores"]["data"] == 0.9
 
 
 def test_router_node_calendar_sets_flag():
@@ -226,7 +223,6 @@ def test_router_node_calendar_sets_flag():
     out = node(_state(_scores(calendario=0.95, data=0.6)))
     assert out["route_decision"] == "rag"
     assert out["calendar_intent"] is True
-    assert out["intent_info"]["calendar_intent"] is True
     assert out["intent"]["intent_cls"] == "calendar"
 
 
@@ -254,14 +250,6 @@ def test_router_node_missing_scores_safe_fallback():
     assert "ausentes" in out["routing_reason"]
     assert out["router_scores"] == {}
     assert out["fallback_case"] == "ambiguous"
-
-
-def test_router_node_reads_scores_from_intent_info():
-    node = make_router_node()
-    state = _state(None)
-    state["intent_info"] = {"router_scores": _scores(scope=0.2, data=0.9)}
-    out = node(state)
-    assert out["route_decision"] == "out_of_scope"
 
 
 def test_router_node_backfills_entities_from_history():

@@ -160,7 +160,7 @@ def make_fallback_node(llm_adapter=None):
                              También es el default si el caso falta.
 
     Garantías compartidas:
-      - Sin memoria: la generación no recibe historia ni intent_info
+      - Sin memoria: la generación no recibe historia ni señales del clasificador
         (invocación directa con solo prompt del caso + pregunta).
       - Buffer completo antes de emitir; salida por el sanitizador compartido
         (blocklist, exige PIB/IMACEC, sin markdown, truncado defensivo).

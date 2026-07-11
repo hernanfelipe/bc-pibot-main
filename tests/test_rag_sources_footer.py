@@ -24,7 +24,7 @@ def test_llm_adapter_collects_last_rag_sources_from_doc_metadata():
     ]
     adapter = LLMAdapter(streaming=False, retriever=_Retriever(docs), mode="rag")
 
-    adapter._build_messages("consulta metodológica", history=[], intent_info={})
+    adapter._build_messages("consulta metodológica", history=[])
 
     sources = adapter.get_last_rag_sources()
     assert len(sources) == 2
@@ -34,7 +34,7 @@ def test_llm_adapter_collects_last_rag_sources_from_doc_metadata():
 
 def test_rag_node_appends_footer_with_deduplicated_top2_sources():
     class _FakeAdapter:
-        def stream(self, question, history=None, intent_info=None):
+        def stream(self, question, history=None, **kwargs):
             yield "Respuesta metodológica base."
 
         def get_last_rag_sources(self):
@@ -78,7 +78,7 @@ def test_rag_node_appends_footer_with_deduplicated_top2_sources():
 def test_llm_adapter_marks_insufficient_evidence_when_retrieval_empty():
     adapter = LLMAdapter(streaming=False, retriever=_Retriever([]), mode="rag")
 
-    adapter._build_messages("consulta metodológica", history=[], intent_info={})
+    adapter._build_messages("consulta metodológica", history=[])
 
     assert adapter.rag_context_is_sufficient() is False
 
@@ -94,14 +94,14 @@ def test_llm_adapter_stream_returns_safe_reply_when_evidence_insufficient(monkey
 
     monkeypatch.setattr(llma, "init_chat_model", lambda **kwargs: _UnusedLLM())
 
-    output = "".join(adapter.stream("explica metodología", history=[], intent_info={}))
+    output = "".join(adapter.stream("explica metodología", history=[]))
 
     assert "No cuento con evidencia documental suficiente" in output
 
 
 def test_rag_node_does_not_append_footer_when_generation_fails():
     class _FailingAdapter:
-        def stream(self, question, history=None, intent_info=None):
+        def stream(self, question, history=None, **kwargs):
             raise RuntimeError("upstream llm error")
 
         def get_last_rag_sources(self):
@@ -127,7 +127,7 @@ def test_rag_node_does_not_append_footer_when_generation_fails():
 
 def test_rag_node_does_not_duplicate_existing_footer_block():
     class _FooterInModelAdapter:
-        def stream(self, question, history=None, intent_info=None):
+        def stream(self, question, history=None, **kwargs):
             yield (
                 "Respuesta metodológica base."
                 "\n\nPara mayor información, puedes consultar los documentos disponibles en la web oficial del Banco Central de Chile:\n"

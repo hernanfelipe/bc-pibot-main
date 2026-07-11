@@ -74,7 +74,6 @@ classDiagram
         session_id: str
         user_turn_id: int
         classification: ClassificationResult
-        intent_info: Dict
         intent: IntentEnvelope
         entities: List~EntityPayload~
         route_decision: str
@@ -117,13 +116,13 @@ Campos clave y quién los escribe:
 | `question`, `session_id`, `context`, `conversation_history` | `ingest` | Pregunta saneada, id de sesión (o `graph-<uuid>` si no vino), ventana de historial desde memoria |
 | `history` | `ingest` | **Snapshot del `AgentState` del turno anterior** cargado desde el checkpoint (ver §5) |
 | `user_turn_id` | `ingest` | Id del turno insertado en `session_turns` (Postgres) |
-| `classification`, `intent_info` | `classify` | `ClassificationResult` tipado (incluye `router_scores` del setfit) + dict serializable |
+| `classification` | `classify` | `ClassificationResult` tipado (incluye `router_scores` del setfit) — única fuente de verdad de las señales del modelo |
 | `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag de calendario + caso del fallback + sobre de intents + entidades enriquecidas |
 | `output` | nodo terminal y luego `memory` | Texto final (memory le agrega el bloque `##FOLLOWUP_*`) |
 | `parsed_point`, `parsed_range`, `series`, `data_classification` | `data` | Trazabilidad de la consulta de datos (período puntual/rango, serie objetivo, entidades post-reglas) |
 | `stream_chunks` | nodos terminales (vía writer) | Canal de streaming (ver §3) |
 
-La distinción entre `intent` (el *envelope* con la taxonomía nueva `macro_cls/intent_cls/context_cls` + campos legacy) e `intent_info` (dict "ancho" con todo el payload del clasificador para prompts y persistencia) es deliberada: el primero es el contrato compacto del grafo, el segundo es la superficie de consumo para LLMs y el intent store.
+`intent` (el *envelope* con la taxonomía nueva `macro_cls/intent_cls/context_cls` + campos legacy) es el contrato compacto del grafo que produce el router. El antiguo dict "ancho" `intent_info` fue eliminado: los prompts consumen señales explícitas (`intent_label`, `entities`, `calendar_intent`) que el nodo rag deriva del estado, y el payload del clasificador vive solo en `classification`.
 
 ---
 

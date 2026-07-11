@@ -46,7 +46,6 @@ class AgentState(TypedDict, total=False):
     session_id: str
     user_turn_id: int
     classification: Any  # ClassificationResult, but typed late to avoid cycle
-    intent_info: Dict[str, Any]
     intent: IntentEnvelope
     entities: List[EntityPayload]
     route_decision: str

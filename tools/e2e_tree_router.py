@@ -20,7 +20,6 @@ os.environ.setdefault("OPENAI_API_KEY", "sk-stub")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator.classifier.classifier_agent import build_intent_info
 from orchestrator.classifier.models import (
     ClassificationResult,
     EntitySignals,
@@ -93,10 +92,17 @@ class RecorderLLM:
         self.mode = mode
         self.calls = []
 
-    def stream(self, question, history=None, intent_info=None):
-        self.calls.append({"question": question, "history": history, "intent_info": intent_info})
-        calendar = bool(intent_info and intent_info.get("calendar_intent"))
-        if calendar:
+    def stream(self, question, history=None, *, intent_label=None, entities=None, calendar_intent=False):
+        self.calls.append(
+            {
+                "question": question,
+                "history": history,
+                "intent_label": intent_label,
+                "entities": entities,
+                "calendar_intent": calendar_intent,
+            }
+        )
+        if calendar_intent:
             yield "El próximo IMACEC se publica el 01-06-2026 (según calendario)."
         else:
             yield "El IMACEC se calcula agregando la actividad de los sectores económicos."

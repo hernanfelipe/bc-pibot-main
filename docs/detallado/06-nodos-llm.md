@@ -26,8 +26,8 @@ Ambos prompts viven en `build_system_message` (`orchestrator/llm/system_prompt.p
 
 `_build_messages` (`llm_adapter.py`) arma la lista de mensajes por invocación:
 
-1. System prompt del modo + resumen del intent detectado (`intent_info`: intención, confianza, entidades) + facts de sesión si vienen.
-2. **Calendario** (§4) si `intent_info["calendar_intent"]` es True (cabeza `calendario` del router de árbol — ya no regex).
+1. System prompt del modo + resumen del intent detectado (parámetros explícitos `intent_label` y `entities`, derivados del estado por el nodo rag).
+2. **Calendario** (§4) si el parámetro `calendar_intent` es True (cabeza `calendario` del router de árbol — ya no regex).
 3. **Contexto RAG** (§2) si hay retriever.
 4. Historial reciente (últimas 8 vueltas) incrustado en el system + replicado como mensajes `Human/AI` — **solo en modo rag**: en modo `fallback` la historia se ignora aunque venga (cinturón de seguridad; el nodo además invoca con `history=[]`).
 5. La pregunta del usuario.
@@ -68,7 +68,7 @@ sequenceDiagram
     participant V as PGVector
     participant O as ChatOpenAI
 
-    N->>A: stream(question, history, intent_info)
+    N->>A: stream(question, history, intent_label, entities, calendar_intent)
     A->>V: invoke({query, filter: {topic, sector, seasonality}})
     V-->>A: docs (k≤20) + metadata (docname, link)
     alt evidencia insuficiente (docs<1 o ctx<250 chars)

@@ -160,7 +160,7 @@ def test_unknown_case_defaults_to_ambiguous():
 
 def test_generation_never_sees_conversation_memory():
     """Estructural: el chat recibe exactamente [system(case), human(question)],
-    aunque el state traiga historia y facts."""
+    aunque el state traiga historia conversacional con datos personales."""
     adapter = _FakeAdapter()
     node = make_fallback_node(adapter)
     state = {
@@ -170,7 +170,6 @@ def test_generation_never_sees_conversation_memory():
             {"role": "user", "content": "me llamo Pedro y estudio economía"},
             {"role": "assistant", "content": "Hola Pedro"},
         ],
-        "intent_info": {"facts": {"nombre": "Pedro"}},
     }
     node(state)
     assert len(adapter._chat.calls) == 1

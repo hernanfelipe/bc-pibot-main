@@ -179,11 +179,6 @@ def _extract_scores_from_state(state: AgentState) -> Dict[str, Any]:
         raw = getattr(routing, "scores", None)
         if isinstance(raw, dict) and raw:
             return raw
-    intent_info = state.get("intent_info")
-    if isinstance(intent_info, dict):
-        raw = intent_info.get("router_scores")
-        if isinstance(raw, dict) and raw:
-            return raw
     return {}
 
 
@@ -309,7 +304,7 @@ def make_router_node():
         if current_fields:
             _merge_entity_fields(primary_entity, current_fields, overwrite=True)
 
-        # --- Envelope + intent_info derivados del árbol ---
+        # --- Envelope derivado del árbol ---
         macro_score = _score(scores, "macro")
         macro_cls = None
         if macro_score is not None:
@@ -323,19 +318,11 @@ def make_router_node():
         intent_envelope["intent"] = intent_label
         intent_envelope["context_mode"] = decision
 
-        base_intent_info = state.get("intent_info")
-        intent_info = dict(base_intent_info) if isinstance(base_intent_info, dict) else {}
-        intent_info["intent"] = intent_label
-        intent_info["macro"] = macro_cls
-        intent_info["context"] = "standalone"
-        intent_info["router_scores"] = {
+        router_scores = {
             head: score
             for head, score in ((h, _score(scores, h)) for h in scores)
             if score is not None
         }
-        intent_info["routing_reason"] = reason
-        intent_info["calendar_intent"] = calendar_intent
-        intent_info["fallback_case"] = fallback_case or ""
 
         logger.info(
             "[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=%s | reason=%s | calendar=%s | case=%s | question=%r",
@@ -353,10 +340,9 @@ def make_router_node():
             # Siempre presente (vacío en data/rag) para pisar valores stale del
             # checkpoint del turno anterior.
             "fallback_case": fallback_case or "",
-            "router_scores": intent_info["router_scores"],
+            "router_scores": router_scores,
             "intent": intent_envelope,
             "entities": entities,
-            "intent_info": intent_info,
             "classification": classification,
         }
 

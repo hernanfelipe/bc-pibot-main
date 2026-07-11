@@ -44,7 +44,7 @@ comportamiento por `state["fallback_case"]`. Cualquier valor desconocido cae a `
 | Campo | Escrito por | Contenido |
 | --- | --- | --- |
 | `question`, `session_id`, `context`, `conversation_history`, `history`, `user_turn_id` | `ingest` | Pregunta saneada, sesión, ventana de memoria, snapshot del turno previo |
-| `classification`, `intent_info` | `classify` | `ClassificationResult` (incluye `router_scores`) + payload ancho para prompts/persistencia |
+| `classification` | `classify` | `ClassificationResult` (incluye `router_scores`) — única fuente de verdad de las señales del modelo |
 | `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag calendario + caso del fallback + envelope + entidades enriquecidas |
 | `output` | terminal → `memory` | Texto final (memory agrega el bloque `##FOLLOWUP_*`) |
 | `stream_chunks` | terminales (vía writer) | Canal `Topic(str, accumulate=True)` para debug |

@@ -33,7 +33,7 @@ API_CALL_NOTE = (
 
 NODE_DESCRIPTIONS = {
     "ingest": "Normaliza pregunta, carga contexto/memoria y construye estado base.",
-    "classify": "Clasifica intención/entidades y construye intent_info.",
+    "classify": "Trae la clasificación cruda (ClassificationResult) desde la intent-api.",
     "intent": "Decide ruta (data/rag/fallback) según clasificación.",
     "router": "Normaliza entidades y confirma route_decision.",
     "data": "Consulta pipeline de datos/series según la intención.",

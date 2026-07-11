@@ -44,7 +44,7 @@ flowchart LR
    desde `MemoryAdapter` y arma el `context` base.
 2. **classify** usa `classifier_agent.py` (que llama al endpoint `PREDICT_URL`) para obtener un
    `ClassificationResult` con `router_scores` (setfit: `macro`, `scope`, `data`, `metodologia`,
-   `calendario`) + entidades NER normalizadas (JointBERT), y genera `intent_info` estructurado.
+   `calendario`) + entidades NER crudas (JointBERT) — única fuente de verdad del modelo en el estado.
 3. **router** ([`graph/nodes/router.py`](./graph/README.md)) aplica el **árbol de decisión** con
    umbrales (`ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`):
    `macro<τ` → fallback caso `chitchat`; `scope<τ` → fallback caso `econ_out_of_scope`;
