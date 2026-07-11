@@ -186,8 +186,8 @@ mapas temporales (L408-434: `DECADE_WORDS` sesenta→1960, `ROMAN_QUARTERS`, etc
 
 ### 1.6 `orchestrator/classifier/classifier_agent.py` — 4 reglas
 
-- **CLS1** `_ROUTER_HEADS` = {macro, scope, data, metodologia, calendario} (`classifier_agent.py:159,191-214`).
-- **CLS2** `_coerce_router_score` (`classifier_agent.py:162-188`): score = `confidence` si `label==1`, si no `1-confidence` (P(clase 1)). **Crítica**: usar `confidence` crudo rompería el gate de scope del router.
+- **CLS1** `ROUTER_HEADS` = {macro, scope, data, metodologia, calendario} (movida a `classifier/models.py`, junto a `RoutingSignals`; `_extract_routing_signals` en `classifier_agent.py` itera sobre ella).
+- **CLS2** `BinaryHeadPrediction.from_payload` (`classifier/models.py`, absorbió `_coerce_router_score`): `p_true` = `confidence` si `label==1`, si no `1-confidence` (P(clase 1)); conserva `label`/`confidence` como procedencia. **Crítica**: usar `confidence` crudo rompería el gate de scope del router.
 - **CLS3** El clasificador ya NO invoca al normalizer: `coerce_req_form_from_period_and_frequency` (N14) corre en el nodo data dentro de `normalize_classification`. `coerce_specific_class_labels` (N13) no se invoca (su resultado se descartaba); el caso `specific` con entidad vacía lo cubren las instrucciones prevalidadas del nodo data (`data/_instructions.py`).
 - **CLS4** `PREDICT_TIMEOUT_SECONDS=10` (L20); `_first_raw_span` extrae el primer span crudo de un slot NER (reemplazó a `_extract_normalized_scalar`).
 - **Nota**: el antiguo `intent_store.py` (e `intent_memory.py`) fue ELIMINADO — solo era almacenamiento, nunca contuvo reglas de herencia de entidades (la herencia real está en el router, §2 R3).

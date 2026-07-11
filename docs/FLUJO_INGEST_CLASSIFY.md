@@ -6,7 +6,8 @@
 > Aquí el foco es el **flujo de datos**: qué claves del `AgentState` produce y consume cada
 > nodo, el contrato tipado `ClassificationResult`, y propuestas de mejora de arquitectura.
 
-Código analizado (branch `smena/rules`):
+Código analizado (branch `smena/rules`, actualizado tras `c5e2591` — eliminación de
+`intent_info`):
 
 | Archivo | Rol |
 |---|---|
@@ -14,9 +15,11 @@ Código analizado (branch `smena/rules`):
 | `orchestrator/graph/state.py` | `AgentState`, `IntentEnvelope`, `EntityPayload` |
 | `orchestrator/graph/nodes/ingest.py` | Nodo ingest (sesión + memoria) |
 | `orchestrator/graph/nodes/classify.py` | Nodo classify (señales crudas) |
+| `orchestrator/graph/nodes/rag.py` | Deriva las señales del prompt desde el estado |
 | `orchestrator/graph/session.py` | Carga/persistencia del snapshot de estado |
 | `orchestrator/classifier/classifier_agent.py` | Cliente de la intent-api (`PREDICT_URL`) |
 | `orchestrator/classifier/models.py` | `ClassificationResult` y dataclasses asociados |
+| `orchestrator/llm/llm_adapter.py` | Consumidor final: kwargs explícitos del prompt |
 | `orchestrator/utils/http_client.py` | `post_json` (urllib) |
 
 ---
@@ -84,6 +87,7 @@ Campos relevantes al tramo ingest/classify (productor → consumidor):
 | `entities` | `List[EntityPayload]` | **ingest** (siempre `[]`) → router (merge NER + backfill) | data |
 | `classification` | `Any` (†) | **classify** (`ClassificationResult` o `None`) | router (scores), data (heads + NER), rag (entidades para el prompt/filtro RAG) |
 | `intent` | `IntentEnvelope` | router | memory, rag (label para el prompt) |
+| `calendar_intent` | `bool` | router (cabeza `calendario`) | rag → adapter (inyección del calendario) |
 | `route_decision` | `str` | router | conditional edge |
 | `router_scores` | `Dict[str, float]` | router | telemetría |
 
@@ -168,16 +172,16 @@ sequenceDiagram
 
 ### 3.3 El snapshot previo (`history`)
 
-`load_previous_agent_state` (`orchestrator/graph/session.py:39-53`) llama
+`load_previous_agent_state` (`orchestrator/graph/session.py:38-52`) llama
 `memory_adapter.load_checkpoint(session_id)`, navega `checkpoint → agent_state` y filtra
-el resultado con la **whitelist** de `_coerce_agent_state` (`session.py:15-36`):
+el resultado con la **whitelist** de `_coerce_agent_state` (`session.py:15-35`):
 `question`, `session_id`, `intent`, `classification`, `route_decision`,
 `entities`, `history`, `conversation_history`, `context`, `user_turn_id`, `output`.
 Cada valor se `deepcopy`-a, así el snapshot es inmune a mutaciones posteriores.
 
-El simétrico `persist_agent_state` (`session.py:79-90`) corre al final del turno (nodo
+El simétrico `persist_agent_state` (`session.py:77-88`) corre al final del turno (nodo
 memory) y guarda el mismo contrato — por eso `history` puede anidar recursivamente
-(`history.history...`); `extract_latest_entity_from_history` (`session.py:93-104`) lo
+(`history.history...`); `extract_latest_entity_from_history` (`session.py:91-102`) lo
 recorre con tope de 5 niveles.
 
 ---
@@ -185,8 +189,8 @@ recorre con tope de 5 niveles.
 ## 4. Nodo `classify`
 
 **Archivo:** `orchestrator/graph/nodes/classify.py`
-**Fábrica:** `make_classify_node()` sin argumentos (`classify.py:29`) → closure
-`classify_node(state: AgentState) -> Dict[str, Any]` (`classify.py:41`).
+**Fábrica:** `make_classify_node()` sin argumentos (`classify.py:24`) → closure
+`classify_node(state: AgentState) -> Dict[str, Any]` (`classify.py:37`).
 
 A diferencia de ingest, devuelve un **update parcial** del estado (patrón LangGraph):
 solo `{"classification": ...}`.
@@ -199,39 +203,57 @@ solo `{"classification": ...}`.
   quedó pospuesto a una fase 2.
 - **Escribe:** `classification` (`ClassificationResult` o `None`) — la única
   fuente de verdad de las señales del modelo en el estado.
-- **Errores:** un `try/except` degrada a `None` con `logger.exception`. Una
-  intent-api caída **no tumba el grafo**: el router recibe
-  `classification=None`, no encuentra scores y decide `fallback/ambiguous`
-  (`router.py:121-122`).
+- **Errores:** un `try/except` degrada a `None` con `logger.exception`
+  (`classify.py:39-43`). Una intent-api caída **no tumba el grafo**: el router
+  recibe `classification=None`, no encuentra scores y decide
+  `fallback/ambiguous` (`router.py:121-122`).
 
 ### 4.2 Paso a paso (incluye el cliente de la intent-api)
 
 El trabajo real vive en `orchestrator/classifier/classifier_agent.py`:
 
-1. `classify_question(question)` (`classifier_agent.py:194-210`) loguea, mide latencia y
+1. `classify_question(question)` (`classifier_agent.py:143`) loguea, mide latencia y
    delega en `_classify_via_predict_api`.
-2. **POST a la intent-api** (`classifier_agent.py:148-149`):
+2. **POST a la intent-api** (`classifier_agent.py:107`):
    `post_json(PREDICT_URL, {"text": question}, timeout=PREDICT_TIMEOUT_SECONDS)`.
    - `PREDICT_URL`: `config.py` (default `http://localhost:8000/predict`).
-   - `PREDICT_TIMEOUT_SECONDS`: env, default 10 s (`classifier_agent.py:30`).
+   - `PREDICT_TIMEOUT_SECONDS`: env, default 10 s (`classifier_agent.py:32`).
    - `post_json` (`orchestrator/utils/http_client.py:43-76`) usa `urllib.request` y
      convierte todo error HTTP/parse en `RuntimeError` — sin reintentos.
-3. **Detección del bloque `interpretation`** (`classifier_agent.py:152-158`): si el
-   payload trae `interpretation` (dict), ese es el `predict_source`; si no, se usa el
-   payload completo y se copia bajo `interpretation` en `predict_raw` (compatibilidad con
-   respuestas planas).
-4. **Entidades NER crudas** (`classifier_agent.py:160-163`):
-   `predict_source["entities"]` (fallback al nivel raíz), coaccionadas por
-   `_coerce_entities_payload` (`classifier_agent.py:51-76`) a `Dict[str, List[str]]`
-   (claves y valores stripeados, escalares envueltos en lista).
-5. **Bloque `routing` crudo** (`classifier_agent.py:165-168`) → `RoutingSignals.raw`
+3. **Bloque `interpretation`** (`classifier_agent.py:111-112`): se toma tal cual del
+   payload (contrato único de la API 1.1.0: siempre `{routing, interpretation:
+   {intents, entities}}`); si faltara o no fuera un dict, se trata como `{}` — ningún
+   consumidor de más abajo necesita un caso especial. (La rama de compatibilidad con
+   "respuestas planas" sin `interpretation` — nunca ejercida por ningún test — fue
+   **retirada**, igual que `routing_tree`.)
+4. **Entidades NER crudas** (`classifier_agent.py:114`):
+   `interpretation["entities"]`, coaccionadas por
+   `_coerce_entities_payload` (`classifier_agent.py:53-78`) al tipo garantizado
+   `Dict[str, List[str]]`:
+
+   ```python
+   # Lo que puede llegar:                # Lo que sale:
+   {"indicator": ["pib"],                {"indicator": ["pib"],
+    "period": "2024",              →      "period": ["2024"],     # escalar → lista
+    "region": [None, " biobío "],         "region": ["biobío"],   # None fuera, strip
+    "": ["x"]}                            }                       # clave vacía descartada
+   ```
+
+5. **Bloque `routing` crudo** (`classifier_agent.py:116-117`) → `RoutingSignals.raw`
    (solo trazabilidad).
-6. **Heads finos** (`classifier_agent.py:172-187`): del bloque `intents` se construyen
+6. **Heads finos** (`classifier_agent.py:119-136`): del bloque `intents` se construyen
    `calc_mode`, `activity`, `region`, `investment` y `req_form` con
-   `HeadPrediction.from_payload` (tolera dict `{label, confidence}`, string suelto o
-   `None`).
-7. **Scores de ruteo** (`classifier_agent.py:175`): `_extract_router_scores` — ver §5.2.
-8. Se arma el `ClassificationResult` (`classifier_agent.py:180-191`) con
+   `HeadPrediction.from_payload`, que acepta tres formas:
+
+   ```python
+   {"label": "yoy", "confidence": 0.99}  →  HeadPrediction(label="yoy", confidence=0.99)
+   "yoy"                                 →  HeadPrediction(label="yoy", confidence=None)
+   None                                  →  HeadPrediction()  # ambos None
+   ```
+
+7. **Cabezas de ruteo** (`classifier_agent.py:124`): `_extract_routing_signals` construye
+   las 5 cabezas tipadas `BinaryHeadPrediction` (P(clase 1) + procedencia) — ver §5.2.
+8. Se arma el `ClassificationResult` (`classifier_agent.py:129-140`) con
    `predict_raw` = payload completo (trazabilidad, QA, telemetría). Es lo único
    que el nodo escribe en el estado: las señales que consumen los prompts
    (label de intención, entidades, flag de calendario) las derivan los nodos
@@ -253,11 +275,37 @@ sequenceDiagram
     A->>API: POST {text: question} (timeout 10s)
     API-->>A: payload {routing, interpretation: {intents, entities}}
     A->>A: _coerce_entities_payload / HeadPrediction.from_payload
-    A->>A: _extract_router_scores → P(clase 1) x 5 cabezas
+    A->>A: _extract_routing_signals → BinaryHeadPrediction x 5 (P(clase 1))
     A-->>C: ClassificationResult (CRUDO)
     C-->>G: {classification}
     Note over C: cualquier excepcion → None + logger.exception<br/>(el grafo sigue: router degrada a fallback)
 ```
+
+Los tres helpers del parseo (`_coerce_entities_payload`,
+`HeadPrediction.from_payload`, `BinaryHeadPrediction.from_payload` — este último
+orquestado por `_extract_routing_signals`) son la **aduana** entre el JSON flexible de
+la intent-api y el contrato tipado del grafo: el primero normaliza la *forma* de las
+entidades, el segundo la *forma* de cada head fino, y el tercero la *semántica* de las
+cabezas binarias (siempre P(clase 1), ver §5.2). La coerción por-valor ya vive completa
+en `models.py`; lo que la propuesta §7.3 deja pendiente es el parser de topología.
+
+### 4.4 Consumo aguas abajo: del resultado crudo al prompt
+
+Tras la eliminación de `intent_info` (commit `c5e2591`), los prompts LLM ya no reciben
+un dict pre-cocinado: el nodo **rag** deriva las señales del estado justo antes de
+invocar al adapter, y el `LLMAdapter` las recibe como **kwargs explícitos keyword-only**
+(`llm_adapter.py:241`, `_build_messages(question, history, *, intent_label, entities,
+calendar_intent)`):
+
+| Kwarg del adapter | Derivación en el nodo rag | Fuente en el estado |
+|---|---|---|
+| `intent_label` | `_intent_label_from_state` (`rag.py:169`) | `intent.intent_cls` (envelope del router; fallback al `intent` legacy) |
+| `entities` | `_entities_from_state` (`rag.py:179`) | `classification.series.entities.normalized` si data corrió; si no, `raw` (spans NER) |
+| `calendar_intent` | lectura directa | `state["calendar_intent"]` (cabeza `calendario` del router) |
+
+El nodo **fallback** no pasa por el adapter: invoca el chat directo con solo el prompt
+del caso + la pregunta (garantía estructural de que no se filtra historia ni señales
+del clasificador). El nodo **data** genera su respuesta por su propio pipeline.
 
 ---
 
@@ -275,8 +323,20 @@ classDiagram
         +Optional~dict~ predict_raw
     }
     class RoutingSignals {
-        +Optional~Dict~ scores
+        +BinaryHeadPrediction macro
+        +BinaryHeadPrediction scope
+        +BinaryHeadPrediction data
+        +BinaryHeadPrediction metodologia
+        +BinaryHeadPrediction calendario
         +Optional~dict~ raw
+        +scores() Optional~Dict~
+    }
+    class BinaryHeadPrediction {
+        <<frozen>>
+        +Optional~float~ p_true
+        +Optional~int~ label
+        +Optional~float~ confidence
+        +from_payload(payload) BinaryHeadPrediction
     }
     class SeriesSignals {
         +HeadPrediction calc_mode
@@ -298,6 +358,7 @@ classDiagram
     }
     ClassificationResult *-- RoutingSignals
     ClassificationResult *-- SeriesSignals
+    RoutingSignals *-- BinaryHeadPrediction : x5 cabezas
     SeriesSignals *-- EntitySignals
     SeriesSignals *-- HeadPrediction : x5 heads
 ```
@@ -309,32 +370,47 @@ classDiagram
 | Campo | Tipo | Nota |
 |---|---|---|
 | `label` | `Optional[str]` | |
-| `confidence` | `Optional[float]` | `from_payload` descarta `bool` (subclase de `int`: `confidence=true` pasaría como `1.0`) y no-numéricos |
+| `confidence` | `Optional[float]` | confianza del label *predicho* |
 
-**`RoutingSignals`** (`models.py:39-49`) — insumo del árbol de ruteo:
+**`BinaryHeadPrediction`** (`models.py:44-93`, `frozen=True`) — una cabeza binaria del árbol
+de ruteo (mismo patrón que `HeadPrediction`, especializado para binarias):
 
 | Campo | Tipo | Semántica |
 |---|---|---|
-| `scores` | `Optional[Dict[str, float]]` | **P(clase 1)** por cabeza binaria del setfit: `{macro, scope, data, metodologia, calendario}` |
-| `raw` | `Optional[dict]` | bloque `routing` crudo de la API (trazabilidad; incluye el `routing.intent` legacy) |
+| `p_true` | `Optional[float]` | señal **canónica**: P(clase 1); es lo único que el árbol compara contra τ |
+| `label` | `Optional[int]` | 0\|1 crudo de la API (procedencia; `None` si el payload no traía label binario) |
+| `confidence` | `Optional[float]` | confianza del label *predicho* |
 
-**`EntitySignals`** (`models.py:52-62`) — entidades NER:
+`from_payload` absorbe la coerción que antes vivía en
+`classifier_agent._coerce_router_score`: float directo, `{label, confidence}` (con la
+inversión `1-c` si `label==0`), `{score|prob|probability}`, y las guardas anti-`bool`.
+
+**`RoutingSignals`** (`models.py:95-121`) — insumo del árbol de ruteo, ahora **simétrico
+a `SeriesSignals`**: 5 cabezas tipadas nombradas en `ROUTER_HEADS` (`models.py:41`):
+
+| Campo | Tipo | Semántica |
+|---|---|---|
+| `macro`, `scope`, `data`, `metodologia`, `calendario` | `BinaryHeadPrediction` | una por cabeza binaria del setfit |
+| `raw` | `Optional[dict]` | bloque `routing` crudo de la API (trazabilidad; incluye el `routing.intent` legacy) |
+| `scores` *(propiedad)* | `Optional[Dict[str, float]]` | derivada: `{head: p_true}` solo con cabezas pobladas — es lo que consume el router, sin cambios en su código |
+
+**`EntitySignals`** (`models.py:124-134`) — entidades NER:
 
 | Campo | Tipo | Semántica |
 |---|---|---|
 | `raw` | `Dict[str, List[str]]` | slots tal cual la API — única fuente al clasificar |
 | `normalized` | `Dict[str, Any]` | **vacío al clasificar**; lo llena el nodo data vía `normalize_classification` |
 
-**`SeriesSignals`** (`models.py:65-83`) — parametriza la búsqueda de la serie en el nodo
+**`SeriesSignals`** (`models.py:137-155`) — parametriza la búsqueda de la serie en el nodo
 data: los 5 heads finos (`calc_mode`, `activity`, `region`, `investment`, `req_form`,
 cada uno `HeadPrediction`) + `entities` (`EntitySignals`).
 
 > No existe head `intent` fino: la intención de la consulta la decide el **árbol de
 > ruteo** sobre `RoutingSignals.scores` (la API 1.1.0 no expone un head
 > value/variation/...; el `routing.intent` legacy quedó solo en `RoutingSignals.raw`
-> para trazabilidad) — `models.py:70-76`.
+> para trazabilidad) — `models.py:144-148`.
 
-**`ClassificationResult`** (`models.py:86-103`) — el contenedor raíz:
+**`ClassificationResult`** (`models.py:158-175`) — el contenedor raíz:
 
 | Campo | Tipo | Consumidor |
 |---|---|---|
@@ -342,20 +418,14 @@ cada uno `HeadPrediction`) + `entities` (`EntitySignals`).
 | `series` | `SeriesSignals` | nodo **data** (heads + NER crudas) |
 | `predict_raw` | `Optional[dict]` | payload completo de `/predict` (trazabilidad, telemetría, QA) |
 
-### 5.2 Contrato dual del payload y conversión a P(clase 1)
+### 5.2 Conversión a P(clase 1)
 
-La intent-api tuvo dos formatos para los scores de ruteo, y el orquestador tolera ambos
-(`_extract_router_scores`, `classifier_agent.py:114-137`; contrato `routing_tree`
-pendiente de formalizar en la intent-api):
-
-| Bloque | Formato | Prioridad |
-|---|---|---|
-| `routing_tree` | `{head: float}` — ya es P(clase 1) | 1ª |
-| `routing` (API 1.1.0) | `{head: {label: 0\|1, confidence: c}}` | 2ª |
-
-La conversión por cabeza la hace `_coerce_router_score` (`classifier_agent.py:85-111`),
-y tiene una sutileza **crítica para el gate de scope**: en el formato 1.1.0 la confianza
-es del label *predicho*, no de la clase 1. Por eso:
+`_extract_routing_signals` (`classifier_agent.py`) lee el bloque `routing` del payload
+(formato API 1.1.0: `{head: {label: 0|1, confidence: c}}`) y construye una cabeza
+`BinaryHeadPrediction` por cada nombre de `ROUTER_HEADS` (`models.py`, junto a la
+clase). La conversión por cabeza la hace `BinaryHeadPrediction.from_payload`, y tiene
+una sutileza **crítica para el gate de scope**: la confianza es del label *predicho*,
+no de la clase 1. Por eso:
 
 ```
 P(clase 1) = c        si label == 1
@@ -364,9 +434,10 @@ P(clase 1) = 1 - c    si label == 0
 
 Coercer `c` directo rompería el árbol: un *rechazo confiado* (`label=0, confidence=0.93`)
 pasaría como aceptación (0.93 > τ). Solo se consideran las 5 cabezas de
-`_ROUTER_HEADS = ("macro", "scope", "data", "metodologia", "calendario")`
-(`classifier_agent.py:82`) — el bloque legacy también trae `intent`/`context` con labels
-string que no son cabezas de ruteo.
+`ROUTER_HEADS = ("macro", "scope", "data", "metodologia", "calendario")` — el bloque
+`routing` también trae `intent`/`context` legacy con labels string que no son cabezas
+de ruteo, y se ignoran. (El bloque alternativo `routing_tree` — contrato anterior a la
+API 1.1.0, `{head: float}` sin procedencia — fue **retirado**: ya no se lee.)
 
 ---
 
@@ -382,7 +453,7 @@ flowchart TB
     CLS["classify<br/>classification: ClassificationResult crudo<br/>(unica fuente de verdad del modelo)"]
     RTR["router<br/>route_decision, router_scores,<br/>routing_reason, calendar_intent,<br/>fallback_case?, intent (envelope),<br/>entities (merge NER + backfill)"]
     DATA["data<br/>normalize_classification →<br/>series.entities.normalized,<br/>req_form coercionado,<br/>data_params, series_fetch_*, output"]
-    RAG["rag<br/>output (señales crudas)"]
+    RAG["rag<br/>output (deriva intent_label, entities y<br/>calendar_intent del estado → adapter)"]
     FBK["fallback<br/>output (según fallback_case)"]
     MEM["memory<br/>persist_agent_state (snapshot → checkpoint)"]
 
@@ -411,9 +482,9 @@ Puntos clave del flujo:
      la confianza) y publica `interpretation.entities_normalized` en `predict_raw`.
      Es idempotente: si `normalized` ya está poblado, retorna sin recomputar.
 4. **Excepción a la regla**: el override "primer dato" del router
-   (`router.py:259-276`) necesita el indicador canónico *antes* de que data normalice,
+   (`router.py:254-271`) necesita el indicador canónico *antes* de que data normalice,
    así que canonicaliza por su cuenta con `normalize_frequency`/`normalize_indicator`
-   (`router.py:214-230`). Ver propuesta §7.7.
+   (`_canonical_indicator`, `router.py:209-225`). Ver propuesta §7.7.
 5. **Degradación en cadena**: intent-api caída → `classification=None` →
    `router_scores` ausentes → `fallback/ambiguous` → el usuario recibe una petición de
    clarificación en vez de un error.
@@ -425,9 +496,9 @@ Ejemplo de payload de `/predict` (formato API 1.1.0) y a dónde va cada bloque:
   "text": "¿cuánto creció el PIB en 2024?",
   "routing": {                                  // → RoutingSignals.raw (trazabilidad)
     "macro":       { "label": 1, "confidence": 0.98 },   // ┐
-    "scope":       { "label": 1, "confidence": 0.91 },   // │ _extract_router_scores
-    "data":        { "label": 1, "confidence": 0.83 },   // │ → RoutingSignals.scores
-    "metodologia": { "label": 0, "confidence": 0.93 },   // │   (P(clase 1): 0.98, 0.91,
+    "scope":       { "label": 1, "confidence": 0.91 },   // │ _extract_routing_signals
+    "data":        { "label": 1, "confidence": 0.83 },   // │ → 5 BinaryHeadPrediction
+    "metodologia": { "label": 0, "confidence": 0.93 },   // │   (p_true: 0.98, 0.91,
     "calendario":  { "label": 0, "confidence": 0.98 }    // ┘    0.83, 0.07, 0.02)
   },
   "interpretation": {
@@ -444,6 +515,84 @@ Ejemplo de payload de `/predict` (formato API 1.1.0) y a dónde va cada bloque:
 }
 ```
 
+### 6.1 El objeto parseado, elemento por elemento
+
+Así queda `state["classification"]` después de que la "aduana" de §4.2 procesa el
+payload anterior — es exactamente lo que reciben router, data y rag:
+
+```python
+ClassificationResult(
+    # ── Lo que consume el ROUTER ─────────────────────────────────────────────
+    routing=RoutingSignals(
+        # 5 cabezas tipadas (mismo patrón que SeriesSignals). p_true es el
+        # canónico P(clase 1); label/confidence conservan la procedencia.
+        macro=BinaryHeadPrediction(p_true=0.98, label=1, confidence=0.98),  # ≥ τ_macro=0.5 ✓
+        scope=BinaryHeadPrediction(p_true=0.91, label=1, confidence=0.91),  # ≥ τ_scope=0.7 ✓
+        data=BinaryHeadPrediction(p_true=0.83, label=1, confidence=0.83),   # gana el tipo → DATA
+        metodologia=BinaryHeadPrediction(p_true=0.07, label=0, confidence=0.93),  # 1 - 0.93 (rechazo confiado)
+        calendario=BinaryHeadPrediction(p_true=0.02, label=0, confidence=0.98),   # 1 - 0.98
+        raw={                       # bloque `routing` tal cual la API (trazabilidad;
+            "macro":       {"label": 1, "confidence": 0.98},   # aquí también quedan
+            "scope":       {"label": 1, "confidence": 0.91},   # las entradas legacy
+            "data":        {"label": 1, "confidence": 0.83},   # intent/context si la
+            "metodologia": {"label": 0, "confidence": 0.93},   # API las manda)
+            "calendario":  {"label": 0, "confidence": 0.98},
+        },
+    ),
+    # routing.scores (propiedad derivada) → lo único que mira el árbol:
+    #   {"macro": 0.98, "scope": 0.91, "data": 0.83, "metodologia": 0.07, "calendario": 0.02}
+    # ── Lo que consume el nodo DATA (y rag para el prompt/filtro) ────────────
+    series=SeriesSignals(
+        calc_mode=HeadPrediction(label="yoy", confidence=0.99),      # variación anual
+        activity=HeadPrediction(label="none", confidence=0.99),      # sin sector
+        region=HeadPrediction(label="none", confidence=0.99),        # sin región
+        investment=HeadPrediction(label="none", confidence=0.99),    # sin inversión
+        req_form=HeadPrediction(label="range", confidence=0.99),     # pide un rango
+        entities=EntitySignals(
+            raw={"indicator": ["pib"], "period": ["2024"]},   # spans NER tal cual
+            normalized={},   # ← VACÍO en este punto: lo llena el nodo data
+        ),
+    ),
+    # ── Trazabilidad / QA / telemetría ────────────────────────────────────────
+    predict_raw={
+        "text": "¿cuánto creció el PIB en 2024?",
+        "routing": {...},           # copia íntegra del payload de /predict
+        "interpretation": {...},
+    },
+)
+```
+
+Claves de lectura del ejemplo:
+
+- **`p_true` ya viene convertido**: las cabezas con `label=0` guardan
+  `1 - confidence` (§5.2), y a diferencia del diseño anterior la procedencia
+  (`label`, `confidence`) queda en la propia cabeza — auditar un score ya no exige
+  bucear en `raw`. El router solo compara `scores` (propiedad derivada) contra
+  umbrales.
+- **`series.entities.normalized` está vacío** — es la marca de que la clasificación
+  está cruda. Con estos scores el router decide `data`, y recién ahí
+  `normalize_classification` lo llena. Para esta pregunta el resultado real es:
+
+```python
+# Después de que el nodo data invoca normalize_classification(classification):
+entities.normalized = {
+    "indicator":   ["pib"],                      # canónico
+    "seasonality": ["nsa"],                      # default: serie original
+    "frequency":   ["a"],                        # inferida del período "2024" (anual)
+    "activity":    [], "region": [], "investment": [], "price": [],  # sin señal
+    "period":      ["2024-01-01", "2024-12-31"], # span "2024" → rango [inicio, fin]
+}
+# Además publica interpretation.entities_normalized en predict_raw y, si el
+# período abarca más de un punto, coerciona series.req_form (point → range).
+```
+
+  Todas las entidades salen como **listas** (`period` como rango `[inicio, fin]` o
+  `None`) — output real de `normalize_entities` (`normalizer.py:540-545`).
+- **`predict_raw` conserva el payload completo** aunque `scores` y los heads ya lo
+  resuman: si la API cambia su contrato, la trazabilidad no se pierde.
+- Si la pregunta hubiera ido por **rag** (p. ej. metodología), `normalized` quedaría
+  vacío todo el turno y el adapter recibiría `entities.raw` para el filtro RAG (§4.4).
+
 ---
 
 ## 7. Propuestas de mejora de arquitectura
@@ -454,7 +603,7 @@ sugerida y su trade-off. Están ordenadas por relación beneficio/esfuerzo estim
 ### 7.1 Estado de error explícito para la clasificación
 
 - **Problema.** `classification=None` es ambiguo: puede significar "intent-api caída",
-  "payload ilegible" o "aún no clasificado" (`classify.py:43-52`). El router solo ve
+  "payload ilegible" o "aún no clasificado" (`classify.py:39-43`). El router solo ve
   ausencia de scores y reporta `router_scores ausentes` (`router.py:121-122`); la
   telemetría no puede distinguir un outage del modelo de una pregunta genuinamente
   ambigua, y el mensaje al usuario ("¿puedes aclarar?") es engañoso si el problema fue
@@ -479,19 +628,22 @@ sugerida y su trade-off. Están ordenadas por relación beneficio/esfuerzo estim
   timeout, con retries podría casi duplicarse — conviene bajar el timeout por intento
   (p. ej. 5 s) al introducirlos.
 
-### 7.3 Validar el contrato de `/predict` con un esquema único
+### 7.3 Validar el contrato de `/predict` con un esquema único — ◐ avance parcial
 
-- **Problema.** El parseo del payload es defensivo y está disperso:
-  `_coerce_entities_payload`, `_coerce_router_score`, `_extract_router_scores`,
-  `HeadPrediction.from_payload`, más los `isinstance` de `_classify_via_predict_api`
-  (`classifier_agent.py:140-191`). Cada helper re-decide qué hacer ante datos malformados
-  y el contrato dual `routing_tree`/`routing` vive implícito en el orden de un loop
-  (`classifier_agent.py:121`).
+- **Avance.** La coerción **por-valor** ya vive completa en `models.py`: los heads finos
+  con `HeadPrediction.from_payload` y las cabezas de ruteo con
+  `BinaryHeadPrediction.from_payload` (que absorbió `_coerce_router_score`). El contrato
+  dual `routing_tree`/`routing` que existía para los scores de ruteo también se
+  simplificó: se retiró el soporte a `routing_tree` (legado, la API 1.1.0 en producción
+  nunca lo manda) y `_extract_routing_signals` quedó como una función pura sobre un solo
+  bloque, sin loop de preferencia. Queda pendiente el parser de **topología** del resto
+  del payload.
+- **Problema restante.** La detección de bloques sigue dispersa en
+  `_classify_via_predict_api` (`classifier_agent.py`): `interpretation` vs payload
+  plano, `_coerce_entities_payload`.
 - **Propuesta.** Un parser único (pydantic o un `from_predict_payload` en `models.py`)
-  que valide el payload completo, declare la versión del contrato detectada
-  (`routing_tree` legado vs `routing` 1.1.0) y produzca `ClassificationResult` o un error
-  tipado. Alinear esto con el contrato `routing_tree` pendiente en la intent-api: cuando
-  el microservicio versione su respuesta (`schema_version`), el orquestador puede loguear
+  que valide el payload completo y produzca `ClassificationResult` o un error tipado.
+  Si la intent-api introduce un `schema_version` a futuro, el orquestador puede loguear
   y alertar sobre versiones inesperadas en lugar de degradar silenciosamente campo por
   campo.
 - **Trade-off.** pydantic agrega dependencia y algo de latencia de validación
@@ -503,20 +655,18 @@ sugerida y su trade-off. Están ordenadas por relación beneficio/esfuerzo estim
 - **Problema.** `classification: Any` (`state.py:48`) por un ciclo de imports
   (`graph.state` ↔ `classifier.models`). Se pierde autocompletado y chequeo estático en
   todos los consumidores; el router accede con `getattr(classification, "routing", None)`
-  (`router.py:175-179`) en vez de atributos tipados. Detalle relacionado: `classify.py:41`
-  anota `Dict[str, Any]` pero solo importa `Dict` (no rompe en runtime gracias a
-  `from __future__ import annotations`, pero es deuda latente).
+  (`router.py:178`) en vez de atributos tipados.
 - **Propuesta.** `classifier/models.py` ya no importa nada del grafo, así que el ciclo es
   evitable: importar bajo `if TYPE_CHECKING:` en `state.py` y anotar
-  `classification: Optional["ClassificationResult"]`. Corregir de paso el import faltante
-  de `Any` en `classify.py`.
+  `classification: Optional["ClassificationResult"]`. (El import faltante de `Any` en
+  `classify.py` que acompañaba a esta deuda ya quedó corregido en `c5e2591`.)
 - **Trade-off.** Ninguno real; solo cuidar que `models.py` se mantenga sin dependencias
   del grafo (vale documentarlo en su docstring).
 
 ### 7.5 Homogeneizar el patrón de updates de los nodos
 
 - **Problema.** `ingest` reconstruye y devuelve un estado casi completo (`next_state`,
-  `ingest.py:45-55`) mientras `classify` devuelve un update parcial (`classify.py:53-56`).
+  `ingest.py:45-55`) mientras `classify` devuelve un update parcial (`classify.py:44`).
   La mezcla de patrones es propensa a errores: si mañana un nodo previo a ingest agrega
   una clave, ingest la dejaría pasar solo porque LangGraph mergea — pero el lector del
   código no puede saber qué claves "sobreviven" sin conocer la semántica de merge; y si
@@ -545,10 +695,10 @@ sugerida y su trade-off. Están ordenadas por relación beneficio/esfuerzo estim
 
 ### 7.7 Unificar la canonicalización puntual del router
 
-- **Problema.** El override "primer dato" (`router.py:259-276`) necesita saber si el
+- **Problema.** El override "primer dato" (`router.py:254-271`) necesita saber si el
   indicador es `pib`/`imacec` antes de que data normalice, así que replica normalización
-  por su cuenta (`router.py:214-230` llama `normalize_frequency`/`normalize_indicator`
-  span por span). Es lógica de normalización viviendo en el router, con riesgo de
+  por su cuenta (`_canonical_indicator`, `router.py:209-225`, llama
+  `normalize_frequency`/`normalize_indicator` span por span). Es lógica de normalización viviendo en el router, con riesgo de
   divergir de `normalize_classification`.
 - **Propuesta.** Extraer un helper compartido en `orchestrator/normalizer` (p. ej.
   `canonical_indicator(spans, frequency_spans) -> Optional[str]`) usado por ambos. La
@@ -588,7 +738,8 @@ sugerida y su trade-off. Están ordenadas por relación beneficio/esfuerzo estim
   normalizado desde data.
 - **Trade-off.** Toca el contrato de `normalize_classification` y a sus llamadores
   (nodo data y tests); además `predict_raw` es un dict anidado — congelarlo de verdad
-  exigiría copias profundas o `MappingProxyType`. Razonable hacerlo junto con §7.6.
+  exigiría copias profundas o `MappingProxyType`. Con §7.6 ya implementada (una sola
+  fuente de verdad), este es el siguiente paso natural para cerrar la trazabilidad.
 
 ### Resumen priorizado
 

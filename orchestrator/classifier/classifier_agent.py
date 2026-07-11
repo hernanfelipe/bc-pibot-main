@@ -17,6 +17,8 @@ from orchestrator.utils.http_client import post_json
 from config import PREDICT_URL
 
 from .models import (
+    ROUTER_HEADS,
+    BinaryHeadPrediction,
     ClassificationResult,
     EntitySignals,
     HeadPrediction,
@@ -76,65 +78,21 @@ def _coerce_entities_payload(entities_payload: Any) -> Dict[str, List[str]]:
     return coerced
 
 
-# Cabezas binarias del router de árbol. Al extraer scores se filtra a estas
-# claves: el bloque legacy `routing` también trae `intent`/`context` con labels
-# string que no son cabezas de ruteo.
-_ROUTER_HEADS = ("macro", "scope", "data", "metodologia", "calendario")
+def _extract_routing_signals(routing_payload: dict) -> RoutingSignals:
+    """Construye las cabezas de ruteo tipadas desde el bloque ``routing`` de /predict.
 
-
-def _coerce_router_score(value: Any) -> Optional[float]:
-    """Convierte el payload de una cabeza a P(clase 1).
-
-    Acepta:
-      - float directo (ya es P(clase 1));
-      - {'label': 0|1, 'confidence': c} — formato de la API 1.1.0. La
-        confianza es del label PREDICHO, no de la clase 1, así que
-        P(clase 1) = c si label==1, si no 1-c. Coercer `c` directo rompería
-        el gate de scope (un rechazo confiado pasaría como aceptación).
-      - {'score'|'prob'|'probability': x} sin label (x ya es P(clase 1)).
+    Cada cabeza se coacciona con ``BinaryHeadPrediction.from_payload``
+    (label-aware: P(clase 1) = confidence si label==1, si no 1-confidence).
+    Claves que no son cabezas (``intent``/``context`` legacy) se ignoran al
+    iterar ``ROUTER_HEADS``.
     """
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    if not isinstance(value, dict):
-        return None
-    label = value.get("label")
-    has_binary_label = isinstance(label, int) and not isinstance(label, bool) and label in (0, 1)
-    for key in ("score", "prob", "probability", "confidence"):
-        candidate = value.get(key)
-        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
-            confidence = float(candidate)
-            if key == "confidence" and has_binary_label:
-                return confidence if label == 1 else 1.0 - confidence
-            return confidence
-    if has_binary_label:
-        return float(label)
-    return None
-
-
-def _extract_router_scores(predict_result: Dict[str, Any], predict_source: Dict[str, Any]) -> Optional[Dict[str, float]]:
-    """Extrae los scores de las 5 cabezas de ruteo del payload de /predict.
-
-    Acepta ``routing_tree`` ({head: float}, contrato original) y ``routing``
-    ({head: {label, confidence}}, formato de la API 1.1.0), en ese orden de
-    preferencia. Solo considera las cabezas de ``_ROUTER_HEADS``.
-    """
-    for block in ("routing_tree", "routing"):
-        payload = predict_result.get(block)
-        if not isinstance(payload, dict):
-            payload = predict_source.get(block) if isinstance(predict_source, dict) else None
-        if not isinstance(payload, dict):
-            continue
-        scores: Dict[str, float] = {}
-        for head, raw in payload.items():
-            head_name = str(head).strip().lower()
-            if head_name not in _ROUTER_HEADS:
-                continue
-            score = _coerce_router_score(raw)
-            if score is not None:
-                scores[head_name] = score
-        if scores:
-            return scores
-    return None
+    normalized = {str(head).strip().lower(): value for head, value in routing_payload.items()}
+    heads: Dict[str, BinaryHeadPrediction] = {}
+    for head in ROUTER_HEADS:
+        prediction = BinaryHeadPrediction.from_payload(normalized.get(head))
+        if prediction.p_true is not None:
+            heads[head] = prediction
+    return RoutingSignals(raw=routing_payload, **heads)
 
 
 def _classify_via_predict_api(question: str) -> ClassificationResult:
@@ -149,36 +107,27 @@ def _classify_via_predict_api(question: str) -> ClassificationResult:
     predict_result = post_json(PREDICT_URL, predict_payload, timeout=PREDICT_TIMEOUT_SECONDS)
     logger.debug("[PREDICT_API] response=%s", predict_result)
     predict_result_dict: Dict[str, Any] = predict_result if isinstance(predict_result, dict) else {}
-    interpretation = predict_result_dict.get("interpretation")
-    predict_raw_for_state: Dict[str, Any] = dict(predict_result_dict)
-    if isinstance(interpretation, dict):
-        predict_source = interpretation
-    else:
-        predict_source = predict_result_dict
-        predict_raw_for_state["interpretation"] = predict_result_dict
 
-    entities_api_raw = predict_source.get("entities")
-    if entities_api_raw is None and isinstance(predict_result_dict.get("entities"), dict):
-        entities_api_raw = predict_result_dict.get("entities")
-    entities_api = _coerce_entities_payload(entities_api_raw)
+    interpretation = predict_result_dict.get("interpretation")
+    interpretation = interpretation if isinstance(interpretation, dict) else {}
+
+    entities_api = _coerce_entities_payload(interpretation.get("entities"))
 
     routing_payload = predict_result_dict.get("routing")
-    if not isinstance(routing_payload, dict):
-        routing_payload = predict_source.get("routing")
     routing_payload = routing_payload if isinstance(routing_payload, dict) else {}
 
     # HeadPrediction.from_payload ya tolera dict {label, confidence}, label
     # suelto (str) o None: los heads se construyen directo del bloque intents.
-    intents_payload = predict_source.get("intents")
+    intents_payload = interpretation.get("intents")
     intents_payload = intents_payload if isinstance(intents_payload, dict) else {}
 
-    router_scores = _extract_router_scores(predict_result_dict, predict_source)
+    routing_signals = _extract_routing_signals(routing_payload)
 
-    logger.info("[CLASSIFIER_API] router_scores=%s", router_scores)
+    logger.info("[CLASSIFIER_API] router_scores=%s", routing_signals.scores)
     logger.debug("[CLASSIFIER_API] Raw entities: %s", entities_api)
 
     return ClassificationResult(
-        routing=RoutingSignals(scores=router_scores, raw=routing_payload),
+        routing=routing_signals,
         series=SeriesSignals(
             calc_mode=HeadPrediction.from_payload(intents_payload.get("calc_mode")),
             activity=HeadPrediction.from_payload(intents_payload.get("activity")),
@@ -187,7 +136,7 @@ def _classify_via_predict_api(question: str) -> ClassificationResult:
             req_form=HeadPrediction.from_payload(intents_payload.get("req_form")),
             entities=EntitySignals(raw=entities_api),
         ),
-        predict_raw=predict_raw_for_state,
+        predict_raw=predict_result_dict,
     )
 
 

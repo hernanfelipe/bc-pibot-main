@@ -70,13 +70,17 @@ payload:
 ### 1) `routing` — autoritativo para el ruteo
 Son las **5 cabezas binarias del setfit** (`macro`, `scope`, `data`,
 `metodologia`, `calendario`), cada una `{label: 0|1, confidence}`.
-`_extract_router_scores` las convierte a **P(clase 1)** — la confianza es del
-label predicho, así que `score = confidence si label==1, si no 1-confidence` —
-y las materializa en `classification.routing.scores` (el bloque crudo queda en
-`classification.routing.raw`). También se acepta el bloque alternativo
-`routing_tree` (`{head: float}` con P(clase 1) directo), con preferencia si
-viene; entradas legacy de `routing` que no son cabezas (`intent`/`context` con
-labels string) se ignoran.
+`_extract_routing_signals` construye una cabeza tipada
+`BinaryHeadPrediction(p_true, label, confidence)` por cada una (mismo patrón
+que los heads de `SeriesSignals`): `BinaryHeadPrediction.from_payload`
+(`models.py`) convierte a **P(clase 1)** — la confianza es del label predicho,
+así que `p_true = confidence si label==1, si no 1-confidence` — conservando
+`label`/`confidence` como procedencia. `classification.routing.scores` es una
+**propiedad derivada** `{head: p_true}` (lo que consume el router); el bloque
+crudo queda en `classification.routing.raw`. Entradas legacy de `routing` que
+no son cabezas (`intent`/`context` con labels string) se ignoran. (El bloque
+alternativo `routing_tree` — contrato anterior a la API 1.1.0 — fue retirado:
+ya no se lee.)
 
 El nodo `router` ([`router.py`](../graph/nodes/router.py)) lee esos scores con
 `resolve_tree_route` (árbol jerárquico con umbrales `ROUTER_TAU_*`) y decide
@@ -111,7 +115,8 @@ crudas.
 classification = state.get("classification")
 
 # Atajos tipados (preferir):
-scores = classification.routing.scores          # ruteo (árbol)
+scores = classification.routing.scores          # ruteo (árbol): {head: P(clase 1)}
+scope = classification.routing.scope            # BinaryHeadPrediction(p_true, label, confidence)
 calc_mode = classification.series.calc_mode     # HeadPrediction(label, confidence)
 raw_entities = classification.series.entities.raw
 # Solo poblado después de que el nodo data invoque normalize_classification:

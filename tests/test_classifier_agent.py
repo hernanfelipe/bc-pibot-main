@@ -3,6 +3,7 @@ import types
 import pytest
 
 from orchestrator.classifier import classifier_agent as ca
+from orchestrator.classifier.models import BinaryHeadPrediction
 # La normalización ya no vive en el clasificador: es responsabilidad del nodo data.
 from orchestrator.graph.nodes.data import normalize_classification
 
@@ -145,8 +146,8 @@ def test_non_value_intent_keeps_empty_indicator_when_frequency_missing(monkeypat
 
 
 # ---------------------------------------------------------------------------
-# router_scores: extracción desde routing_tree (contrato original) y routing
-# (formato API 1.1.0 con {label, confidence} por cabeza)
+# router_scores: extracción desde el bloque `routing` (API 1.1.0, {label,
+# confidence} por cabeza)
 # ---------------------------------------------------------------------------
 
 
@@ -157,30 +158,6 @@ def _predict_with(monkeypatch, predict_response):
     monkeypatch.setattr(ca, "PREDICT_URL", "predict-url")
     monkeypatch.setattr(ca, "post_json", fake_post_json)
     return ca._classify_via_predict_api("q")
-
-
-def test_router_scores_from_routing_tree_floats(monkeypatch):
-    result = _predict_with(
-        monkeypatch,
-        {
-            "text": "q",
-            "interpretation": {"entities": {}},
-            "routing_tree": {
-                "macro": 0.95,
-                "scope": 0.9,
-                "data": 0.8,
-                "metodologia": 0.1,
-                "calendario": 0.05,
-            },
-        },
-    )
-    assert result.routing.scores == {
-        "macro": 0.95,
-        "scope": 0.9,
-        "data": 0.8,
-        "metodologia": 0.1,
-        "calendario": 0.05,
-    }
 
 
 def test_router_scores_from_routing_label_confidence(monkeypatch):
@@ -236,19 +213,6 @@ def test_router_scores_confident_negative_scope_stays_low(monkeypatch):
     assert case == "econ_out_of_scope"
 
 
-def test_router_scores_routing_tree_preferred_over_routing(monkeypatch):
-    result = _predict_with(
-        monkeypatch,
-        {
-            "text": "q",
-            "interpretation": {"entities": {}},
-            "routing_tree": {"macro": 0.9, "scope": 0.9, "data": 0.9},
-            "routing": {"macro": {"label": 0, "confidence": 0.9}},
-        },
-    )
-    assert result.routing.scores["macro"] == pytest.approx(0.9)
-
-
 def test_router_scores_ignore_legacy_routing_entries(monkeypatch):
     """`routing` legacy trae intent/context con labels string: no son cabezas."""
     result = _predict_with(
@@ -272,6 +236,82 @@ def test_router_scores_absent_when_no_routing_blocks(monkeypatch):
         {"text": "q", "interpretation": {"entities": {}}},
     )
     assert result.routing.scores is None
+
+
+def test_routing_signals_keep_head_provenance(monkeypatch):
+    """Formato 1.1.0: cada cabeza tipada conserva label/confidence originales
+    además del P(clase 1) canónico (antes solo recuperables buceando en raw)."""
+    result = _predict_with(
+        monkeypatch,
+        {
+            "text": "cual es el valor del dolar hoy",
+            "interpretation": {"entities": {}},
+            "routing": {
+                "macro": {"label": 1, "confidence": 0.96},
+                "scope": {"label": 0, "confidence": 0.9997},
+            },
+        },
+    )
+    assert result.routing.macro.p_true == pytest.approx(0.96)
+    assert result.routing.scope.p_true == pytest.approx(0.0003)
+    assert result.routing.scope.label == 0
+    assert result.routing.scope.confidence == pytest.approx(0.9997)
+    # Cabeza sin señal en el payload: vacía, y fuera de scores.
+    assert result.routing.calendario.p_true is None
+    assert "calendario" not in (result.routing.scores or {})
+
+
+# ---------------------------------------------------------------------------
+# BinaryHeadPrediction.from_payload: coerción por-valor de una cabeza binaria
+# ---------------------------------------------------------------------------
+
+
+def test_binary_head_from_float_is_p_true_without_provenance():
+    head = BinaryHeadPrediction.from_payload(0.85)
+    assert head.p_true == pytest.approx(0.85)
+    assert head.label is None
+    assert head.confidence is None
+
+
+def test_binary_head_from_label_confidence_keeps_provenance():
+    positive = BinaryHeadPrediction.from_payload({"label": 1, "confidence": 0.96})
+    assert positive.p_true == pytest.approx(0.96)
+    assert positive.label == 1
+    assert positive.confidence == pytest.approx(0.96)
+
+    negative = BinaryHeadPrediction.from_payload({"label": 0, "confidence": 0.9997})
+    assert negative.p_true == pytest.approx(0.0003)
+    assert negative.label == 0
+    assert negative.confidence == pytest.approx(0.9997)
+
+
+def test_binary_head_from_score_key():
+    assert BinaryHeadPrediction.from_payload({"score": 0.42}).p_true == pytest.approx(0.42)
+
+
+def test_binary_head_label_without_confidence():
+    head = BinaryHeadPrediction.from_payload({"label": 1})
+    assert head.p_true == pytest.approx(1.0)
+    assert head.label == 1
+
+
+def test_binary_head_bool_payloads_are_guarded():
+    # bool es subclase de int: sin las guardas, True pasaría como 1.0.
+    assert BinaryHeadPrediction.from_payload(True).p_true is None
+    # label bool no cuenta como binario: la confianza se toma directa (sin invertir).
+    unlabeled = BinaryHeadPrediction.from_payload({"label": True, "confidence": 0.9})
+    assert unlabeled.label is None
+    assert unlabeled.p_true == pytest.approx(0.9)
+    # confidence bool se descarta; queda el label binario como señal.
+    assert BinaryHeadPrediction.from_payload({"label": 1, "confidence": True}).p_true == pytest.approx(1.0)
+
+
+def test_binary_head_from_garbage_is_empty():
+    for payload in (None, "alto", ["x"], {"label": "si"}):
+        head = BinaryHeadPrediction.from_payload(payload)
+        assert head.p_true is None
+        assert head.label is None
+        assert head.confidence is None
 
 
 def test_req_form_point_is_coerced_to_range_when_period_spans_multiple_quarters(monkeypatch):

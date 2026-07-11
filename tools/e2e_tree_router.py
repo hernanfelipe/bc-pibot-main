@@ -21,6 +21,7 @@ os.environ.setdefault("OPENAI_API_KEY", "sk-stub")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator.classifier.models import (
+    BinaryHeadPrediction,
     ClassificationResult,
     EntitySignals,
     RoutingSignals,
@@ -44,10 +45,18 @@ SCORES = {
 }
 
 
+def _routing_signals(scores):
+    if not scores:
+        return RoutingSignals()
+    return RoutingSignals(
+        **{head: BinaryHeadPrediction(p_true=value) for head, value in scores.items()}
+    )
+
+
 def stub_classify(question):
     scores = SCORES.get(question.strip().lower())
     return ClassificationResult(
-        routing=RoutingSignals(scores=scores),
+        routing=_routing_signals(scores),
         series=SeriesSignals(
             entities=EntitySignals(
                 raw={"indicator": ["pib"]} if "pib" in question.lower() else {},

@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 import pytest
 
 from orchestrator.classifier.models import (
+    BinaryHeadPrediction,
     ClassificationResult,
     EntitySignals,
     RoutingSignals,
@@ -184,8 +185,11 @@ def _state(
 ) -> Dict[str, Any]:
     # La clasificación llega al router SIN normalizar (la normalización corre
     # en el nodo data): el router trabaja sobre entities.raw.
+    routing = RoutingSignals(
+        **{head: BinaryHeadPrediction(p_true=value) for head, value in (scores or {}).items()}
+    )
     classification = ClassificationResult(
-        routing=RoutingSignals(scores=scores),
+        routing=routing,
         series=SeriesSignals(
             entities=EntitySignals(raw=entities if entities is not None else {}),
         ),

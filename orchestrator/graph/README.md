@@ -72,10 +72,9 @@ del usuario en memoria (`on_user_turn` → `user_turn_id`), carga la ventana de 
 
 - `routing` — las **5 cabezas binarias del setfit** (`macro`, `scope`, `data`,
   `metodologia`, `calendario`), cada una `{label: 0|1, confidence}`. Se convierten a
-  P(clase 1) con `score = confidence si label==1, si no 1-confidence` y se materializan
-  en `ClassificationResult.router_scores`. Es el único insumo de ruteo. (También se
-  acepta el formato alternativo `routing_tree` con floats P(clase 1) directos, que
-  tiene preferencia si viene.)
+  P(clase 1) con `p_true = confidence si label==1, si no 1-confidence` y se materializan
+  como cabezas tipadas `BinaryHeadPrediction` en `classification.routing` (el router
+  consume la propiedad derivada `routing.scores`). Es el único insumo de ruteo.
 - `interpretation` — el JointBERT de NER/intents finos (`calc_mode`, `activity`, `region`,
   `investment`, `req_form` + slots). Se guarda **crudo** en `ClassificationResult`;
   la normalización (`normalize_classification` → `normalize_entities`) corre recién

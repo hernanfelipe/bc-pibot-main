@@ -4,6 +4,7 @@ from orchestrator.graph import agent_graph as ag
 from orchestrator.graph.nodes import classify as classify_mod
 from orchestrator.graph.nodes import router as router_mod
 from orchestrator.classifier.models import (
+    BinaryHeadPrediction,
     ClassificationResult,
     EntitySignals,
     RoutingSignals,
@@ -85,13 +86,11 @@ def test_router_node_routes_with_tree_scores(monkeypatch):
 
     classification = ClassificationResult(
         routing=RoutingSignals(
-            scores={
-                "macro": 0.95,
-                "scope": 0.9,
-                "data": 0.1,
-                "metodologia": 0.85,
-                "calendario": 0.05,
-            }
+            macro=BinaryHeadPrediction(p_true=0.95),
+            scope=BinaryHeadPrediction(p_true=0.9),
+            data=BinaryHeadPrediction(p_true=0.1),
+            metodologia=BinaryHeadPrediction(p_true=0.85),
+            calendario=BinaryHeadPrediction(p_true=0.05),
         ),
         # El router consume el NER crudo: la clasificación llega sin
         # normalizar (la normalización corre en el nodo data).
