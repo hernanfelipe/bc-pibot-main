@@ -212,23 +212,23 @@ solo `{"classification": ...}`.
 
 El trabajo real vive en `orchestrator/classifier/classifier_agent.py`:
 
-1. `classify_question(question)` (`classifier_agent.py:143`) loguea, mide latencia y
+1. `classify_question(question)` (`classifier_agent.py:119`) loguea, mide latencia y
    delega en `_classify_via_predict_api`.
-2. **POST a la intent-api** (`classifier_agent.py:107`):
+2. **POST a la intent-api** (`classifier_agent.py:75`):
    `post_json(PREDICT_URL, {"text": question}, timeout=PREDICT_TIMEOUT_SECONDS)`.
    - `PREDICT_URL`: `config.py` (default `http://localhost:8000/predict`).
-   - `PREDICT_TIMEOUT_SECONDS`: env, default 10 s (`classifier_agent.py:32`).
+   - `PREDICT_TIMEOUT_SECONDS`: env, default 10 s (`classifier_agent.py:31`).
    - `post_json` (`orchestrator/utils/http_client.py:43-76`) usa `urllib.request` y
      convierte todo error HTTP/parse en `RuntimeError` — sin reintentos.
-3. **Bloque `interpretation`** (`classifier_agent.py:111-112`): se toma tal cual del
+3. **Bloque `interpretation`** (`classifier_agent.py:79-80`): se toma tal cual del
    payload (contrato único de la API 1.1.0: siempre `{routing, interpretation:
    {intents, entities}}`); si faltara o no fuera un dict, se trata como `{}` — ningún
    consumidor de más abajo necesita un caso especial. (La rama de compatibilidad con
    "respuestas planas" sin `interpretation` — nunca ejercida por ningún test — fue
    **retirada**, igual que `routing_tree`.)
-4. **Entidades NER crudas** (`classifier_agent.py:114`):
+4. **Entidades NER crudas** (`classifier_agent.py:82`):
    `interpretation["entities"]`, coaccionadas por
-   `_coerce_entities_payload` (`classifier_agent.py:53-78`) al tipo garantizado
+   `_coerce_entities_payload` (`classifier_agent.py:38-63`) al tipo garantizado
    `Dict[str, List[str]]`:
 
    ```python
@@ -239,9 +239,15 @@ El trabajo real vive en `orchestrator/classifier/classifier_agent.py`:
     "": ["x"]}                            }                       # clave vacía descartada
    ```
 
-5. **Bloque `routing` crudo** (`classifier_agent.py:116-117`) → `RoutingSignals.raw`
+5. **Bloque `routing` crudo** (`classifier_agent.py:84-85`) → `RoutingSignals.raw`
    (solo trazabilidad).
-6. **Heads finos** (`classifier_agent.py:119-136`): del bloque `intents` se construyen
+6. **Cabezas de ruteo** (`classifier_agent.py:93-100`): 5 nombres fijos conocidos
+   (`ROUTER_HEADS`), construidos **directo** — sin función intermedia — con
+   `BinaryHeadPrediction.from_payload(routing_payload.get(head))` uno por uno, igual
+   que los heads finos de abajo. (Antes vivía en una función `_extract_routing_signals`
+   que además normalizaba mayúsculas/espacios en los nombres de cabeza — sin ningún
+   test que lo ejerciera; se retiró junto con la función.)
+7. **Heads finos** (`classifier_agent.py:107-114`): del bloque `intents` se construyen
    `calc_mode`, `activity`, `region`, `investment` y `req_form` con
    `HeadPrediction.from_payload`, que acepta tres formas:
 
@@ -251,9 +257,7 @@ El trabajo real vive en `orchestrator/classifier/classifier_agent.py`:
    None                                  →  HeadPrediction()  # ambos None
    ```
 
-7. **Cabezas de ruteo** (`classifier_agent.py:124`): `_extract_routing_signals` construye
-   las 5 cabezas tipadas `BinaryHeadPrediction` (P(clase 1) + procedencia) — ver §5.2.
-8. Se arma el `ClassificationResult` (`classifier_agent.py:129-140`) con
+8. Se arma el `ClassificationResult` (`classifier_agent.py:105-116`) con
    `predict_raw` = payload completo (trazabilidad, QA, telemetría). Es lo único
    que el nodo escribe en el estado: las señales que consumen los prompts
    (label de intención, entidades, flag de calendario) las derivan los nodos
@@ -275,19 +279,22 @@ sequenceDiagram
     A->>API: POST {text: question} (timeout 10s)
     API-->>A: payload {routing, interpretation: {intents, entities}}
     A->>A: _coerce_entities_payload / HeadPrediction.from_payload
-    A->>A: _extract_routing_signals → BinaryHeadPrediction x 5 (P(clase 1))
+    A->>A: BinaryHeadPrediction.from_payload x 5 (P(clase 1))
     A-->>C: ClassificationResult (CRUDO)
     C-->>G: {classification}
     Note over C: cualquier excepcion → None + logger.exception<br/>(el grafo sigue: router degrada a fallback)
 ```
 
-Los tres helpers del parseo (`_coerce_entities_payload`,
-`HeadPrediction.from_payload`, `BinaryHeadPrediction.from_payload` — este último
-orquestado por `_extract_routing_signals`) son la **aduana** entre el JSON flexible de
-la intent-api y el contrato tipado del grafo: el primero normaliza la *forma* de las
-entidades, el segundo la *forma* de cada head fino, y el tercero la *semántica* de las
-cabezas binarias (siempre P(clase 1), ver §5.2). La coerción por-valor ya vive completa
-en `models.py`; lo que la propuesta §7.3 deja pendiente es el parser de topología.
+Los tres helpers del parseo (`_coerce_entities_payload`, `HeadPrediction.from_payload`,
+`BinaryHeadPrediction.from_payload`) son la **aduana** entre el JSON flexible de la
+intent-api y el contrato tipado del grafo: el primero normaliza la *forma* de las
+entidades (set abierto de claves, valores heterogéneos — necesita un loop genérico),
+el segundo la *forma* de cada head fino, y el tercero la *semántica* de las cabezas
+binarias (siempre P(clase 1), ver §5.2). Estos dos últimos se llaman **directo**, uno
+por head, tanto para `intents` (heads finos) como para `routing` (cabezas de ruteo):
+son 5 nombres fijos conocidos en ambos casos, así que no hace falta una función
+intermedia — la coerción por-valor ya vive completa en `models.py`; lo que la
+propuesta §7.3 deja pendiente es el parser de topología del resto del payload.
 
 ### 4.4 Consumo aguas abajo: del resultado crudo al prompt
 
@@ -420,12 +427,13 @@ cada uno `HeadPrediction`) + `entities` (`EntitySignals`).
 
 ### 5.2 Conversión a P(clase 1)
 
-`_extract_routing_signals` (`classifier_agent.py`) lee el bloque `routing` del payload
-(formato API 1.1.0: `{head: {label: 0|1, confidence: c}}`) y construye una cabeza
-`BinaryHeadPrediction` por cada nombre de `ROUTER_HEADS` (`models.py`, junto a la
-clase). La conversión por cabeza la hace `BinaryHeadPrediction.from_payload`, y tiene
-una sutileza **crítica para el gate de scope**: la confianza es del label *predicho*,
-no de la clase 1. Por eso:
+`_classify_via_predict_api` (`classifier_agent.py:93-100`) lee el bloque `routing` del
+payload (formato API 1.1.0: `{head: {label: 0|1, confidence: c}}`) y construye las 5
+cabezas **directo**, una por una, con `BinaryHeadPrediction.from_payload(routing_payload
+.get(head))` — mismo patrón que los heads finos de `SeriesSignals`; los 5 nombres
+(`ROUTER_HEADS` en `models.py`) son fijos y conocidos, así que no hace falta iterar ni
+una función intermedia. La conversión por cabeza tiene una sutileza **crítica para el
+gate de scope**: la confianza es del label *predicho*, no de la clase 1. Por eso:
 
 ```
 P(clase 1) = c        si label == 1
@@ -433,11 +441,12 @@ P(clase 1) = 1 - c    si label == 0
 ```
 
 Coercer `c` directo rompería el árbol: un *rechazo confiado* (`label=0, confidence=0.93`)
-pasaría como aceptación (0.93 > τ). Solo se consideran las 5 cabezas de
-`ROUTER_HEADS = ("macro", "scope", "data", "metodologia", "calendario")` — el bloque
-`routing` también trae `intent`/`context` legacy con labels string que no son cabezas
-de ruteo, y se ignoran. (El bloque alternativo `routing_tree` — contrato anterior a la
-API 1.1.0, `{head: float}` sin procedencia — fue **retirado**: ya no se lee.)
+pasaría como aceptación (0.93 > τ). Solo se consultan las 5 cabezas de
+`ROUTER_HEADS = ("macro", "scope", "data", "metodologia", "calendario")` — las entradas
+legacy `intent`/`context` que trae el bloque `routing` (labels string, no cabezas de
+ruteo) simplemente nunca se leen, porque no se itera el dict completo. (El bloque
+alternativo `routing_tree` — contrato anterior a la API 1.1.0, `{head: float}` sin
+procedencia — fue **retirado**: ya no se lee.)
 
 ---
 
@@ -496,8 +505,8 @@ Ejemplo de payload de `/predict` (formato API 1.1.0) y a dónde va cada bloque:
   "text": "¿cuánto creció el PIB en 2024?",
   "routing": {                                  // → RoutingSignals.raw (trazabilidad)
     "macro":       { "label": 1, "confidence": 0.98 },   // ┐
-    "scope":       { "label": 1, "confidence": 0.91 },   // │ _extract_routing_signals
-    "data":        { "label": 1, "confidence": 0.83 },   // │ → 5 BinaryHeadPrediction
+    "scope":       { "label": 1, "confidence": 0.91 },   // │ BinaryHeadPrediction
+    "data":        { "label": 1, "confidence": 0.83 },   // │ .from_payload x 5
     "metodologia": { "label": 0, "confidence": 0.93 },   // │   (p_true: 0.98, 0.91,
     "calendario":  { "label": 0, "confidence": 0.98 }    // ┘    0.83, 0.07, 0.02)
   },
@@ -633,10 +642,13 @@ sugerida y su trade-off. Están ordenadas por relación beneficio/esfuerzo estim
 - **Avance.** La coerción **por-valor** ya vive completa en `models.py`: los heads finos
   con `HeadPrediction.from_payload` y las cabezas de ruteo con
   `BinaryHeadPrediction.from_payload` (que absorbió `_coerce_router_score`). El contrato
-  dual `routing_tree`/`routing` que existía para los scores de ruteo también se
-  simplificó: se retiró el soporte a `routing_tree` (legado, la API 1.1.0 en producción
-  nunca lo manda) y `_extract_routing_signals` quedó como una función pura sobre un solo
-  bloque, sin loop de preferencia. Queda pendiente el parser de **topología** del resto
+  dual `routing_tree`/`routing` que existía para los scores de ruteo se simplificó
+  (se retiró el soporte a `routing_tree`, legado que la API 1.1.0 en producción nunca
+  manda) y la función intermedia `_extract_routing_signals` se eliminó por completo:
+  las 5 cabezas se construyen directo en `_classify_via_predict_api`, una llamada a
+  `BinaryHeadPrediction.from_payload` por head — mismo patrón que los heads finos de
+  `SeriesSignals`, sin envoltorio de función ni normalización de mayúsculas/espacios
+  no ejercida por ningún test. Queda pendiente el parser de **topología** del resto
   del payload.
 - **Problema restante.** La detección de bloques sigue dispersa en
   `_classify_via_predict_api` (`classifier_agent.py`): `interpretation` vs payload

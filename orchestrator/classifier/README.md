@@ -70,17 +70,19 @@ payload:
 ### 1) `routing` — autoritativo para el ruteo
 Son las **5 cabezas binarias del setfit** (`macro`, `scope`, `data`,
 `metodologia`, `calendario`), cada una `{label: 0|1, confidence}`.
-`_extract_routing_signals` construye una cabeza tipada
-`BinaryHeadPrediction(p_true, label, confidence)` por cada una (mismo patrón
-que los heads de `SeriesSignals`): `BinaryHeadPrediction.from_payload`
-(`models.py`) convierte a **P(clase 1)** — la confianza es del label predicho,
-así que `p_true = confidence si label==1, si no 1-confidence` — conservando
+`_classify_via_predict_api` construye una cabeza tipada
+`BinaryHeadPrediction(p_true, label, confidence)` por cada una, **directo**
+(`BinaryHeadPrediction.from_payload(routing_payload.get(head))` uno por uno —
+mismo patrón que los heads de `SeriesSignals`, sin función intermedia: son 5
+nombres fijos conocidos). `BinaryHeadPrediction.from_payload` (`models.py`)
+convierte a **P(clase 1)** — la confianza es del label predicho, así que
+`p_true = confidence si label==1, si no 1-confidence` — conservando
 `label`/`confidence` como procedencia. `classification.routing.scores` es una
 **propiedad derivada** `{head: p_true}` (lo que consume el router); el bloque
 crudo queda en `classification.routing.raw`. Entradas legacy de `routing` que
-no son cabezas (`intent`/`context` con labels string) se ignoran. (El bloque
-alternativo `routing_tree` — contrato anterior a la API 1.1.0 — fue retirado:
-ya no se lee.)
+no son cabezas (`intent`/`context` con labels string) nunca se leen, porque no
+se itera el dict completo. (El bloque alternativo `routing_tree` — contrato
+anterior a la API 1.1.0 — fue retirado: ya no se lee.)
 
 El nodo `router` ([`router.py`](../graph/nodes/router.py)) lee esos scores con
 `resolve_tree_route` (árbol jerárquico con umbrales `ROUTER_TAU_*`) y decide
