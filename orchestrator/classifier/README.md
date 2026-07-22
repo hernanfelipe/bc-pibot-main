@@ -9,12 +9,40 @@ con un modelo local.
 ## Archivos
 - `models.py`: las dataclasses del contrato tipado (`ClassificationResult`,
   `RoutingSignals`, `SeriesSignals`, `EntitySignals`, `HeadPrediction`) que
-  consumen los nodos del grafo.
-- `classifier_agent.py`: punto de entrada. Llama a `PREDICT_URL` y parsea el
-  payload crudo a `ClassificationResult` (heads tipados + scores de ruteo +
-  NER crudo). **No normaliza**: eso corre en el nodo data
-  (`orchestrator/graph/nodes/data.py::normalize_classification`).
-- `__init__.py`: reexporta la API pública de la capa.
+  consumen los nodos del grafo. **No deciden nada**: llevan el `label` predicho
+  (canónico, en minúscula) y su `confidence`, que es solo trazabilidad — nadie la
+  lee para decidir.
+- `classifier_agent.py`: Fase 1 — `classify_question` llama a `PREDICT_URL` y
+  parsea el payload crudo a `ClassificationResult` (heads tipados + scores de
+  ruteo + NER crudo). **No normaliza**.
+- `__init__.py`: reexporta la API pública de la capa (`classify_question` y las
+  dataclasses de `models.py`).
+
+La **Fase 2** ya no vive acá. Normalizar y aplicar reglas son cosas distintas, y
+cada una vive en su paquete — el nodo `classify` solo las cablea:
+
+```python
+from orchestrator.classifier import classify_question   # Fase 1: predicción cruda
+from orchestrator.rules      import resolve_entities    # Fase 2: entidades LISTAS
+```
+
+`resolve_entities` (`orchestrator/rules/entity_rules.py`) es **atómica**: adentro
+corre los dos pasos, pero **el intermedio nunca se publica**.
+
+1. **Traduce** (`orchestrator/normalizer`): los spans → valores canónicos. Si el
+   usuario no dijo la frecuencia, sale `[]` — no un default.
+2. **Aplica las reglas** (`entity_rules.apply_entity_rules`): rellena los defaults
+   que el usuario no dijo y corrige el head `req_form` con el período ya resuelto
+   (N14). Es además la **aduana entre el modelo y el dominio**: el único lugar donde
+   se leen los `HeadPrediction` y se los convierte en strings.
+
+> **Por qué es una sola llamada.** El paso 1 por sí solo devuelve una cáscara:
+> `activity` vacía (su vocabulario depende del indicador **final**), `indicator`
+> vacío si el span era genérico, `period` como fechas sueltas en vez de rango. Si eso
+> se publicara y el paso 2 fallara, el nodo `data` buscaría una serie con
+> `activity: []` — **indistinguible** de *"el usuario no mencionó ninguna
+> actividad"*—. Con `resolve_entities`, un fallo deja `normalized` **vacío**: un
+> estado que el nodo `data` sí sabe detectar.
 
 (El antiguo `intent_store.py` — telemetría de intents por turno en PG/Redis —
 fue eliminado: grababa `intent="unknown"` por turno y su único camino de
@@ -25,12 +53,14 @@ intents, se rediseñará grabando el intent resuelto por el router.)
 1. `classify_question(question)` delega en `_classify_via_predict_api(question)`.
    El historial conversacional no participa en la clasificación.
 2. `_classify_via_predict_api` hace `POST PREDICT_URL {"text": question}` y parsea
-   la respuesta (`routing` + `interpretation`) sin normalizar nada.
-3. Se devuelve `ClassificationResult` (tipado, con señales crudas). La
-   normalización de entidades y la coerción de `req_form` corren recién en el
-   nodo data; las clases `specific` (activity/region/investment) con entidad
-   vacía las maneja el mismo nodo con las instrucciones prevalidadas de
-   `orchestrator/data/_instructions.py`.
+   la respuesta (`routing` + `interpretation`) sin normalizar nada — devuelve
+   `ClassificationResult` con señales crudas (Fase 1).
+3. El nodo `classify` corre inmediatamente después la Fase 2, en **una sola llamada
+   atómica**: `resolve_entities` traduce los spans y decide los defaults, y publica
+   solo el resultado final en `series.entities.normalized`. Corre siempre, antes del
+   router — no está condicionada a la ruta que tome el turno después. Las clases `specific`
+   (activity/region/investment) con entidad vacía las maneja el nodo `data` con
+   las instrucciones prevalidadas de `orchestrator/data/_instructions.py`.
 
 ## Contrato AgentState
 
@@ -94,22 +124,22 @@ Se guarda completo en `classification.predict_raw`
 y se tipan atajos en `classification.series` (`SeriesSignals`):
 - `series.calc_mode`, `.activity`, `.region`, `.investment`, `.req_form` —
   cada uno un `HeadPrediction(label, confidence)`: **cada head conserva su
-  propia confianza** (el nodo data aplica el umbral 0.65 a
-  activity/region/investment). No hay head `intent`: la intención la decide
-  el árbol del router sobre `routing.scores`.
+  propia confianza**, pero es solo trazabilidad — el label predicho se respeta
+  tal cual. No hay head `intent`: la intención la decide el árbol del router
+  sobre `routing.scores`.
 - `series.entities` (`EntitySignals`): `raw` (NER crudo, única fuente al
   clasificar) y `normalized` (vacío hasta que corra la normalización) —
   también parametrizan la serie.
 
-**El clasificador NO normaliza**: solo trae los datos de la API y los guarda
-en `ClassificationResult`. La normalización (`normalize_classification`,
-definida en el propio nodo `data`: `normalize_entities` + coerción
-point→range de `req_form`) corre recién en
-[`data.py`](../graph/nodes/data.py), que llena
-`series.entities.normalized`, publica `interpretation.entities_normalized` en
-`predict_raw`, construye `ResolvedEntities` y aplica las reglas de negocio
-(`apply_business_rules`). Las rutas rag/fallback trabajan con las señales
-crudas.
+**`classify_question` (Fase 1) NO normaliza**: solo trae los datos de la API y
+los guarda en `ClassificationResult`. Los dos pasos de la Fase 2
+([`normalize.py`](./normalize.py)) corren justo después, en el nodo `classify`:
+llenan `series.entities.normalized` y publican
+`interpretation.entities_normalized` en `predict_raw` — para **todas** las rutas
+(data, rag, fallback), no solo para `data`. El nodo `data`
+([`data.py`](../graph/nodes/data.py)) ya no normaliza: solo construye
+`ResolvedEntities` desde las entidades ya resueltas y aplica **sus** reglas de
+negocio (`apply_business_rules`, las CAT01–CAT18 del nodo data).
 
 ### 3) Patrón recomendado de consumo en nodos
 
@@ -121,7 +151,7 @@ scores = classification.routing.scores          # ruteo (árbol): {head: P(clase
 scope = classification.routing.scope            # BinaryHeadPrediction(p_true, label, confidence)
 calc_mode = classification.series.calc_mode     # HeadPrediction(label, confidence)
 raw_entities = classification.series.entities.raw
-# Solo poblado después de que el nodo data invoque normalize_classification:
+# Poblado por el nodo classify (rules.resolve_entities), antes del router:
 normalized = classification.series.entities.normalized
 
 # Payload crudo (trazabilidad / instrucciones prevalidadas):

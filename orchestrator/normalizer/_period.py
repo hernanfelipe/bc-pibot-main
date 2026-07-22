@@ -17,7 +17,7 @@ Convenciones de salida:
 import re
 from datetime import datetime, timedelta
 from calendar import monthrange
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from orchestrator.normalizer._vocab import (
     MONTHS,
@@ -67,6 +67,26 @@ def _add_months(base: datetime, delta: int) -> datetime:
     return datetime(y, m, min(base.day, monthrange(y, m)[1]))
 
 
+def _extend_unique(dst: List[str], values: Iterable[str]) -> None:
+    """Agrega *values* a *dst* preservando el orden y sin repetir."""
+    for v in values:
+        if v and v not in dst:
+            dst.append(v)
+
+
+def _nearest_year(idx: int, y_tokens: List[Tuple[int, int]]) -> Optional[int]:
+    """Año más cercano al token *idx*: primero se busca a la derecha, luego a la
+    izquierda. ``None`` si el texto no menciona ningún año.
+
+    "marzo 2024" y "2024 marzo" resuelven igual; la preferencia por la derecha es
+    porque en español el año suele ir después ("primer trimestre de 2024").
+    """
+    right = next((y for i, y in y_tokens if i > idx), None)
+    if right is not None:
+        return right
+    return next((y for i, y in reversed(y_tokens) if i < idx), None)
+
+
 # ─── Formateo ──────────────────────────────────────────────────────────────────
 
 def quarter_start_month(month: int) -> int:
@@ -98,6 +118,10 @@ def fmt_year_start(dt: datetime) -> str:
     return f"{dt.year:04d}-01-01"
 
 
+def fmt_year_end(dt: datetime) -> str:
+    return f"{dt.year:04d}-12-31"
+
+
 # ─── Anclas temporales ─────────────────────────────────────────────────────────
 
 def prev_month_anchor(dt: datetime) -> datetime:
@@ -111,6 +135,41 @@ def prev_quarter_anchor(dt: datetime) -> datetime:
 
 def prev_year_anchor(dt: datetime) -> datetime:
     return datetime(dt.year - 1, 1, 1)
+
+
+# ─── Rangos por granularidad ──────────────────────────────────────────────────
+# Toda la salida de este módulo es un rango [inicio, fin]. Las tres tablas de acá
+# abajo son las únicas que saben cómo se recorta un período según su granularidad;
+# el resto del módulo pide rangos, no los arma a mano.
+
+_BOUNDS: Dict[str, Tuple[Callable[[datetime], str], Callable[[datetime], str]]] = {
+    "m": (fmt_month_start, fmt_month_end),
+    "q": (fmt_quarter_start, fmt_quarter_end),
+    "a": (fmt_year_start, fmt_year_end),
+}
+
+_PREV_ANCHORS: Dict[str, Callable[[datetime], datetime]] = {
+    "m": prev_month_anchor,
+    "q": prev_quarter_anchor,
+    "a": prev_year_anchor,
+}
+
+
+def period_end(dt: datetime, granularity: str) -> str:
+    """Último día del período de *granularity* que contiene a *dt*."""
+    return _BOUNDS.get(granularity, _BOUNDS["m"])[1](dt)
+
+
+def period_range(dt: datetime, granularity: str) -> List[str]:
+    """Rango ``[inicio, fin]`` del período de *granularity* que contiene a *dt*."""
+    start, end = _BOUNDS.get(granularity, _BOUNDS["m"])
+    return [start(dt), end(dt)]
+
+
+def previous_period_range(now: datetime, granularity: str) -> List[str]:
+    """Rango del período **anterior** al de *now* — el último efectivamente publicado."""
+    anchor = _PREV_ANCHORS.get(granularity, prev_month_anchor)(now)
+    return period_range(anchor, granularity)
 
 
 def _shift_anchor(base: datetime, granularity: str, steps: int) -> datetime:
@@ -289,15 +348,13 @@ def extract_quarter_dates(text: str, reference_year: Optional[int] = None) -> Li
     current_quarter = ((now.month - 1) // 3) + 1
     dates: List[str] = []
     for qi, q in q_tokens:
-        ry = next((y for idx, y in y_tokens if idx > qi), None)
-        ly = next((y for idx, y in reversed(y_tokens) if idx < qi), None)
-        y = ry if ry is not None else (ly if ly is not None else year_fallback)
-        # Si el trimestre aún no ha ocurrido este año, asumir el año anterior
-        if y == now.year and ry is None and ly is None and q > current_quarter:
-            y -= 1
-        d = f"{y:04d}-{QUARTERS_START_MONTH[q]:02d}-01"
-        if d not in dates:
-            dates.append(d)
+        y = _nearest_year(qi, y_tokens)
+        if y is None:
+            y = year_fallback
+            # Sin año en el texto: si el trimestre aún no ocurrió, es el del año pasado.
+            if y == now.year and q > current_quarter:
+                y -= 1
+        _extend_unique(dates, [f"{y:04d}-{QUARTERS_START_MONTH[q]:02d}-01"])
     return dates
 
 
@@ -333,28 +390,19 @@ def extract_month_dates(text: str, reference_year: Optional[int] = None) -> List
 
     now = reference_now()
     year_fallback = reference_year if reference_year is not None else now.year
-    if not y_tokens:
-        dates: List[str] = []
-        for _, mn in m_tokens:
+
+    dates: List[str] = []
+    for mi, mn in m_tokens:
+        y = _nearest_year(mi, y_tokens)
+        if y is None:
+            if y_tokens:
+                # El texto menciona años pero ninguno alcanzable desde este mes.
+                continue
             y = year_fallback
-            # Si el mes aún no ha ocurrido este año, asumir el año anterior
+            # Sin año en el texto: si el mes aún no ocurrió, es el del año pasado.
             if y == now.year and mn > now.month:
                 y -= 1
-            d = f"{y:04d}-{mn:02d}-01"
-            if d not in dates:
-                dates.append(d)
-        return dates
-
-    dates = []
-    for mi, mn in m_tokens:
-        ry = next((y for idx, y in y_tokens if idx > mi), None)
-        ly = next((y for idx, y in reversed(y_tokens) if idx < mi), None)
-        y = ry if ry is not None else ly
-        if y is None:
-            continue
-        d = f"{y:04d}-{mn:02d}-01"
-        if d not in dates:
-            dates.append(d)
+        _extend_unique(dates, [f"{y:04d}-{mn:02d}-01"])
     return dates
 
 
@@ -437,59 +485,53 @@ def _extract_relative_shift(text: str) -> Optional[Tuple[str, int]]:
     return "a", amount
 
 
+_YEAR_SG = r"(?:ano|anio)"          # "año"  (el texto llega sin tildes)
+_YEAR_WORD = rf"{_YEAR_SG}s?"       # "año" / "años"
+_NUM_TOKEN = (
+    r"([0-9]+|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|"
+    r"diez|once|doce|trece|catorce|quince|dieciseis|diecisiete|dieciocho|"
+    r"diecinueve|veinte)"
+)
+_MOD_TOKEN = r"(?:ultim[oa]s?|pasad[oa]s?|anteriores?|previ[oa]s?|recientes?)"
+_PREV_MOD = r"(?:ultim[oa]s?|pasad[oa]s?|anteriores?|previ[oa]s?)"
+
+# "los últimos 3 años", "3 años atrás", "3 últimos años" — mismo significado, tres
+# órdenes distintos. Se prueban en orden; si el número no parsea, se sigue.
+_YEAR_COUNT_PATTERNS = (
+    rf"\b{_MOD_TOKEN}\s+{_NUM_TOKEN}\s+{_YEAR_WORD}\b",
+    rf"\b{_NUM_TOKEN}\s+{_MOD_TOKEN}\s+{_YEAR_WORD}\b",
+    rf"\b{_NUM_TOKEN}\s+{_YEAR_WORD}\s+{_MOD_TOKEN}\b",
+)
+
+# Frases fijas → cuántos años atrás.
+_YEAR_OFFSET_PHRASES = (
+    (rf"\b{_PREV_MOD}\s+par\s+de\s+{_YEAR_WORD}\b", 2),
+    (rf"\bpar\s+de\s+{_YEAR_WORD}\s+{_PREV_MOD}\b", 2),
+    (rf"\b{_YEAR_SG}\s+antepasad[oa]s?\b", 2),
+    (rf"\b{_YEAR_SG}\s+antes\s+pasad[oa]s?\b", 2),
+    (rf"\b{_YEAR_SG}\s+pasad[oa]s?\b", 1),
+)
+
+
 def _extract_relative_year_offset(text: str) -> Optional[int]:
+    """Cuántos años atrás apunta el texto ("el año pasado" → 1)."""
     n = normalize_text(text)
     if not n:
         return None
-    num_token = (
-        r"([0-9]+|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|"
-        r"diez|once|doce|trece|catorce|quince|dieciseis|diecisiete|dieciocho|"
-        r"diecinueve|veinte)"
-    )
-    mod_token = r"(?:ultim[oa]s?|pasad[oa]s?|anteriores?|previ[oa]s?|recientes?)"
 
-    m = re.search(
-        rf"\b{mod_token}\s+{num_token}\s+(?:ano|anio)s?\b",
-        n,
-    )
-    if m:
-        amount = _parse_number_token(m.group(1))
-        if amount is not None and amount > 0:
-            return amount
+    for pattern in _YEAR_COUNT_PATTERNS:
+        m = re.search(pattern, n)
+        if m:
+            amount = _parse_number_token(m.group(1))
+            if amount is not None and amount > 0:
+                return amount
 
-    m = re.search(
-        rf"\b{num_token}\s+{mod_token}\s+(?:ano|anio)s?\b",
-        n,
-    )
-    if m:
-        amount = _parse_number_token(m.group(1))
-        if amount is not None and amount > 0:
-            return amount
+    for pattern, offset in _YEAR_OFFSET_PHRASES:
+        if re.search(pattern, n):
+            return offset
 
-    m = re.search(
-        rf"\b{num_token}\s+(?:ano|anio)s?\s+{mod_token}\b",
-        n,
-    )
-    if m:
-        amount = _parse_number_token(m.group(1))
-        if amount is not None and amount > 0:
-            return amount
-
-    if re.search(r"\b(?:ultim[oa]s?|pasad[oa]s?|anteriores?|previ[oa]s?)\s+par\s+de\s+(?:ano|anio)s?\b", n):
-        return 2
-    if re.search(r"\bpar\s+de\s+(?:ano|anio)s?\s+(?:ultim[oa]s?|pasad[oa]s?|anteriores?|previ[oa]s?)\b", n):
-        return 2
-
-    if re.search(r"\b(?:ano|anio)\s+antepasad[oa]s?\b", n):
-        return 2
-    if re.search(r"\b(?:ano|anio)\s+antes\s+pasad[oa]s?\b", n):
-        return 2
-    if re.search(r"\b(?:ano|anio)\s+pasad[oa]s?\b", n):
-        return 1
-    m = re.search(r"\bhace\s+([a-z0-9]+)\s+(?:ano|anio)s?\b(?:\s+atras)?", n)
-    if m:
-        return _parse_number_token(m.group(1))
-    return None
+    m = re.search(rf"\bhace\s+([a-z0-9]+)\s+{_YEAR_WORD}\b(?:\s+atras)?", n)
+    return _parse_number_token(m.group(1)) if m else None
 
 
 def _has_explicit_relative_year_anchor(text: str) -> bool:
@@ -748,9 +790,7 @@ def resolve_period(
         if not raw:
             continue
         anchored = extract_relative_anchored_dates(raw, ref_now=now)
-        for d in anchored:
-            if d not in candidates:
-                candidates.append(d)
+        _extend_unique(candidates, anchored)
         if anchored:
             shift = _extract_relative_shift(raw)
             if shift and shift[0] == "a":
@@ -765,11 +805,7 @@ def resolve_period(
     # 2. Referencia al período actual ("este trimestre", "este año").
     cg = infer_current_granularity(raw_values, frequency)
     if cg:
-        if cg == "q":
-            return [fmt_quarter_start(now), fmt_quarter_end(now)]
-        if cg == "a":
-            return [fmt_year_start(now), f"{now.year:04d}-12-31"]
-        return [fmt_month_start(now), fmt_month_end(now)]
+        return period_range(now, cg)
 
     # 3. Décadas.
     decades = [dr for dr in (extract_decade_range(r) for r in raw_values if r) if dr]
@@ -787,15 +823,11 @@ def resolve_period(
             n = normalize_text(raw)
             if not is_quarterly or any(mn in n for mn in MONTHS) or any(a in n.split() for a in MONTH_ALIASES):
                 extracted = extract_month_dates(raw, reference_year=now.year)
-        for d in extracted:
-            if d not in candidates:
-                candidates.append(d)
+        _extend_unique(candidates, extracted)
 
         if not extracted:
             yd = extract_year_dates(raw)
-            for d in yd:
-                if d not in candidates:
-                    candidates.append(d)
+            _extend_unique(candidates, yd)
             n = normalize_text(raw)
             if yd and not any(mn in n for mn in MONTHS) and not has_quarter_ref(raw):
                 has_year_only = True
@@ -804,21 +836,14 @@ def resolve_period(
             if (contains_latest_ref(raw) or contains_previous_ref(raw)) and not has_explicit_year(raw):
                 continue
             single, _ = normalize_single_period(raw)
-            if single and single not in candidates:
-                candidates.append(single)
+            if single:
+                _extend_unique(candidates, [single])
 
     # 5. Fallback: inferencia relativa sin fechas explícitas.
     if not candidates:
         rg = infer_relative_latest_granularity(raw_values, frequency)
         if rg:
-            if rg == "q":
-                pq = prev_quarter_anchor(now)
-                return [fmt_quarter_start(pq), fmt_quarter_end(pq)]
-            if rg == "a":
-                py = prev_year_anchor(now)
-                return [fmt_year_start(py), f"{py.year:04d}-12-31"]
-            pm = prev_month_anchor(now)
-            return [fmt_month_start(pm), fmt_month_end(pm)]
+            return previous_period_range(now, rg)
 
         bp = base_normalized.get("period")
         if bp:
@@ -827,11 +852,7 @@ def resolve_period(
     # 6. Fallback: latest sin candidatos.
     if not candidates:
         if req == "latest":
-            if is_quarterly:
-                pq = prev_quarter_anchor(now)
-                return [fmt_quarter_start(pq), fmt_quarter_end(pq)]
-            pm = prev_month_anchor(now)
-            return [fmt_month_start(pm), fmt_month_end(pm)]
+            return previous_period_range(now, "q" if is_quarterly else "m")
         return None
 
     # 7. Parsear candidatos y construir rango final.
@@ -839,52 +860,32 @@ def resolve_period(
     if not parsed:
         return None
 
-    # Deduplicar por trimestre si el contexto es trimestral.
+    # Deduplicar por trimestre si el contexto es trimestral: dos fechas del mismo
+    # trimestre colapsan al inicio de ese trimestre. El orden de **aparición** se
+    # preserva — `point` se queda con `parsed[0]`, o sea el primero que el usuario
+    # mencionó, no el cronológicamente menor.
     if is_quarterly:
-        seen_q: set = set()
-        deduped: List[datetime] = []
-        for d in parsed:
-            qd = datetime(d.year, quarter_start_month(d.month), 1)
-            key = (qd.year, qd.month)
-            if key not in seen_q:
-                seen_q.add(key)
-                deduped.append(qd)
-        parsed = deduped
+        quarters = (datetime(d.year, quarter_start_month(d.month), 1) for d in parsed)
+        parsed = list(dict.fromkeys(quarters))
+
+    # Granularidad efectiva del rango de salida.
+    grain = "q" if is_quarterly else "m"
+    all_jan_1 = all(d.month == 1 and d.day == 1 for d in parsed)
 
     if req == "latest":
-        if has_year_only and all(d.month == 1 and d.day == 1 for d in parsed):
-            py = prev_year_anchor(now)
-            return [fmt_year_start(py), f"{py.year:04d}-12-31"]
-        if is_quarterly:
-            pq = prev_quarter_anchor(now)
-            return [fmt_quarter_start(pq), fmt_quarter_end(pq)]
-        pm = prev_month_anchor(now)
-        return [fmt_month_start(pm), fmt_month_end(pm)]
+        # Solo años puntuales ⇒ el último dato es el del año anterior.
+        return previous_period_range(now, "a" if (has_year_only and all_jan_1) else grain)
 
     if req == "range":
         s = sorted(parsed)
         first = fmt_month_start(s[0])
-        # Rango abierto hacia adelante: extender el límite superior a hoy.
+        # Rango abierto hacia adelante ("desde 2020"): el tope se extiende a hoy.
         if open_ended_forward:
-            if has_year_only and frequency != "m" and not is_quarterly:
-                last = f"{now.year:04d}-12-31"
-            elif is_quarterly:
-                last = fmt_quarter_end(now)
-            else:
-                last = fmt_month_end(now)
-            return [first, last]
-        if has_year_only and all(d.month == 1 and d.day == 1 for d in s):
-            last = f"{s[-1].year:04d}-12-31"
-        elif is_quarterly:
-            last = fmt_quarter_end(s[-1])
-        else:
-            last = fmt_month_end(s[-1])
-        return [first, last]
+            annual = has_year_only and frequency != "m" and not is_quarterly
+            return [first, period_end(now, "a" if annual else grain)]
+        return [first, period_end(s[-1], "a" if (has_year_only and all_jan_1) else grain)]
 
-    # point (default)
-    first = parsed[0]
-    if has_year_only:
-        return [fmt_year_start(first), f"{first.year:04d}-12-31"]
-    if is_quarterly:
-        return [fmt_quarter_start(first), fmt_quarter_end(first)]
-    return [fmt_month_start(first), fmt_month_end(first)]
+    # point (default) — el primer período que el usuario mencionó.
+    # A diferencia de `latest`/`range`, acá basta `has_year_only`: no se exige que
+    # todas las fechas sean 1-ene.
+    return period_range(parsed[0], "a" if has_year_only else grain)

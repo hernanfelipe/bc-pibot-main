@@ -46,6 +46,10 @@ class AgentState(TypedDict, total=False):
     session_id: str
     user_turn_id: int
     classification: Any  # ClassificationResult, but typed late to avoid cycle
+    # "ok" | "api_error" (classify_question falló, classification=None) |
+    # "normalize_error" (classification válida pero entities.normalized vacío).
+    # Ver classify.py y docs/FLUJO_INGEST_CLASSIFY.md §7.1.
+    classification_status: str
     intent: IntentEnvelope
     entities: List[EntityPayload]
     route_decision: str

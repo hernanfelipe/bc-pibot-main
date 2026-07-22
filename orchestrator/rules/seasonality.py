@@ -1,7 +1,7 @@
 """Variaciones y series desestacionalizadas (CAT02).
 
     Rule02_VariacionesDesest → variación natural (prev_period) y
-    detección de intención "valor desestacionalizado".
+    sa ambiguo → prev_period.
 """
 from __future__ import annotations
 
@@ -21,9 +21,6 @@ from ._shared import ResolvedEntities, _trace
 #   a la interanual. Cuando la pregunta pide eso explícitamente, o cuando
 #   la serie es desestacionalizada y el calc_mode es ambiguo, forzamos
 #   calc_mode='prev_period'.
-#
-#   También cubre el override de RUTEO usado por ingest.py: detección de
-#   intención "valor desestacionalizado" → routing data (no methodology).
 #
 # Input   : ent.question, ent.indicator_ent, ent.seasonality_ent
 # Output  : ent.calc_mode_cls='prev_period', ent.seasonality_ent='sa'
@@ -52,15 +49,6 @@ class Rule02_VariacionesDesest:
     )
     VAR_MENSUAL_RE = re.compile(r"variaci[oó]n\s+mensual", re.IGNORECASE)
     VAR_TRIMESTRAL_RE = re.compile(r"variaci[oó]n\s+trimestral", re.IGNORECASE)
-    VALUE_DESEST_RE = re.compile(
-        r"\b(valor|cu[aá]nto|cu[aá]nta|nivel|cifra|dato|cu[aá]l\s+es)\b.{0,40}"
-        r"\b(desestacionaliz\w*|sin\s+estacionalidad|"
-        r"ajustad[oa]\s+por\s+estacionalidad)\b"
-        r"|"
-        r"\b(desestacionaliz\w*|sin\s+estacionalidad)\b.{0,40}"
-        r"\b(valor|cu[aá]nto|cu[aá]nta|nivel|cifra|dato)\b",
-        re.IGNORECASE,
-    )
 
     # ---- LOGICA GENERAL ----------------------------------------------
     @classmethod
@@ -112,11 +100,5 @@ class Rule02_VariacionesDesest:
                 return "pib"
         return None
 
-    # ---- Functions (ruteo) -------------------------------------------
-    @classmethod
-    def is_value_desestacionalizado(cls, question: str) -> bool:
-        """Override de ruteo (ingest.py): True si la intención es pedir el
-        valor de la serie desestacionalizada."""
-        return bool(question) and bool(cls.VALUE_DESEST_RE.search(question))
-
+    # Functions: (none)
     # Exceptions: si la pregunta contiene yoy explícito, no se aplica.

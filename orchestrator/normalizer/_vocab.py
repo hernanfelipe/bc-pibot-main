@@ -16,6 +16,17 @@ from typing import Dict, List
 
 INDICATOR_TERMS: Dict[str, List[str]] = {
     "imacec": ["imacec"],
+    "pib": ["pib", "producto interno bruto", "producto bruto", "interno bruto"],
+}
+
+# Subconjunto que identifica un indicador de forma **inequívoca**. Se usa (con un
+# umbral más estricto) para decidir si un span es genérico — "la economía", "el
+# banco central" — y hay que inferir el indicador en la capa de reglas. Es más
+# corto que INDICATOR_TERMS a propósito: las variantes parciales ("producto
+# bruto") sirven para traducir un span que ya se sabe indicador, pero no para
+# afirmar que un span cualquiera lo sea.
+EXPLICIT_INDICATOR_TERMS: Dict[str, List[str]] = {
+    "imacec": ["imacec"],
     "pib": ["pib", "producto interno bruto"],
 }
 
@@ -432,16 +443,6 @@ SPANISH_NUMBER_WORDS: Dict[str, int] = {
     "quince": 15, "dieciseis": 16, "diecisiete": 17, "dieciocho": 18,
     "diecinueve": 19, "veinte": 20,
 }
-
-# ─── Términos genéricos que NO identifican a un indicador concreto ─────────────
-
-GENERIC_INDICATOR_TERMS: List[str] = [
-    "economia", "actividad economica", "economico", "economica",
-    "economia chilena", "crecimiento económico",
-    # Referencias a fuentes de datos (no son indicadores específicos)
-    "bde", "bc", "banco central", "bcentral", "banco de españa",
-    "banco central de chile", "bcch",
-]
 
 # ─── Zona horaria de referencia ────────────────────────────────────────────────
 

@@ -1,7 +1,7 @@
 """Infraestructura común para las reglas de negocio del post-clasificador.
 
 Reúne el contenedor mutable ``ResolvedEntities``, helpers de normalización,
-el logger de traza ``_trace`` y patrones/léxicos compartidos por varias
+el logger de traza ``_trace`` y ``_LEVEL_HINTS_RE``, compartido por varias
 familias de reglas.
 """
 from __future__ import annotations
@@ -20,18 +20,6 @@ logger = logging.getLogger(__name__)
 
 def _ensure_text(s: Any) -> str:
     return str(s or "")
-
-
-def _is_empty_value(value: Any) -> bool:
-    if value in (None, "", "none", "None", "null", "NULL"):
-        return True
-    if isinstance(value, (list, tuple, set, dict)) and len(value) == 0:
-        return True
-    return False
-
-
-def _is_empty_cls(value: Any) -> bool:
-    return value in (None, "none", "general", "", {}, [], ())
 
 
 def _extract_year(token: Any) -> Optional[int]:
@@ -87,6 +75,14 @@ class ResolvedEntities:
     # BUG-B2: nota de alias de región ambiguo (se propaga a response.py)
     region_alias_note: Optional[str] = None     # "antartica_standalone" | None
 
+    # CAT19/CAT20 — overrides del filtro de catálogo. Las reglas los fijan (con
+    # traza) y ``data.py::_build_search_kwargs`` solo los aplica sobre los kwargs
+    # ya construidos: pisan el ``has_*`` derivado de los ``*_cls`` y pueden
+    # retirar el filtro de ``price``.
+    has_activity_override: Optional[int] = None
+    has_investment_override: Optional[int] = None
+    drop_price_filter: bool = False
+
     applied_rules: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -94,22 +90,6 @@ def _trace(ent: ResolvedEntities, cat: str, name: str, msg: str) -> None:
     """Registro estandarizado: [RULE] CAT_ID nombre | trace."""
     logger.info("[RULE] %s %s | %s", cat, name, msg)
     ent.applied_rules.append({"category": cat, "name": name, "trace": msg})
-
-
-# Hints de actividad → indicador (usados por ingest.py para deducción)
-_PIB_ACTIVITY_HINTS = {
-    "agropecuario", "pesca", "industria", "electricidad", "construccion",
-    "construcción", "restaurantes", "transporte", "comunicaciones",
-    "servicio_financieros", "servicios_financieros", "servicios_empresariales",
-    "servicio_viviendas", "servicios_vivienda", "servicio_personales",
-    "servicios_personales", "admin_publica", "administracion_publica",
-    "administración_pública", "impuestos",
-}
-_IMACEC_ACTIVITY_HINTS = {
-    "bienes", "mineria", "minería", "industria", "resto_bienes",
-    "servicios", "no_mineria", "no_minería",
-}
-_PREVIOUS_ACTIVITY_HINTS = {"comercio", "impuesto"}
 
 
 # Hints léxicos compartidos: el usuario pide explícitamente el NIVEL/MONTO

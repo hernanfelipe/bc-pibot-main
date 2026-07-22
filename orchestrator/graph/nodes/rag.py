@@ -177,8 +177,9 @@ def _intent_label_from_state(state: AgentState) -> str:
 
 
 def _entities_from_state(state: AgentState) -> dict:
-    """Entidades de ``classification.series.entities``: normalizadas si el
-    nodo data corrió; crudas (spans NER) en las rutas rag/fallback."""
+    """Entidades de ``classification.series.entities``, ya normalizadas por
+    el nodo classify. El fallback a ``raw`` solo cubre degradaciones (p. ej.
+    si ``resolve_entities`` falló para este turno)."""
     classification = state.get("classification")
     series = getattr(classification, "series", None) if classification is not None else None
     signals = getattr(series, "entities", None)

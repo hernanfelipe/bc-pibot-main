@@ -34,7 +34,7 @@ from orchestrator.rules import ResolvedEntities, apply_business_rules
 from orchestrator.data.catalog_data_search import search_output_payloads
 from orchestrator.graph.nodes.data import _build_search_kwargs
 
-DATA_STORE = "orchestrator/memory/data_store"
+from tests._env import data_store_dir
 ENDPOINT = os.getenv("PIBOT_ENDPOINT", "http://localhost:8512/api/chat/invoke")
 
 
@@ -113,7 +113,7 @@ def test_earliest_resolves_to_payload(cid, ind, sea, freq_in, exp_freq, exp_hist
     )
     apply_business_rules(ent)
     kwargs = _build_search_kwargs(ent)
-    matches = search_output_payloads(DATA_STORE, **kwargs)
+    matches = search_output_payloads(data_store_dir(), **kwargs)
     assert len(matches) >= 1, f"{cid}: sin payload (kwargs={kwargs})"
 
 
@@ -192,7 +192,7 @@ def test_earliest_anchor_first_period(cid, fname, freq, exp_period, has_yoy, has
     """El anchor (_compute_first_available) expone el primer período y la primera
     variación disponible del cuadro correcto."""
     from orchestrator.data._instructions import _compute_first_available_from_observations
-    path = os.path.join(DATA_STORE, fname)
+    path = os.path.join(data_store_dir(), fname)
     if not os.path.exists(path):
         pytest.skip(f"payload no encontrado: {fname}")
     payload = json.load(open(path, encoding="utf-8"))

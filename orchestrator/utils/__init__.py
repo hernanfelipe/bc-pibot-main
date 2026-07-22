@@ -1,15 +1,19 @@
-"""
-Utilidades para normalización de entidades.
+"""Utilidades transversales.
+
+``component_normalizer`` es lo único acá que normaliza entidades, y es un caso
+acotado: el fallback del nodo data cuando el head dice ``activity=specific`` pero no
+quedó actividad normalizada (``graph/nodes/data.py``).
+
+**La normalización de entidades vive en ``orchestrator/normalizer/``**, no acá. Este
+paquete llegó a tener una familia paralela (``period_normalizer``,
+``indicator_normalizer``, ``seasonality_normalizer``) que sombreaba a ese paquete y
+no tenía **un solo consumidor en producción**; se eliminó. Si necesitás traducir un
+span a su valor canónico, el lugar es ``orchestrator/normalizer``.
 """
 
-from orchestrator.utils.period_normalizer import standardize_imacec_time_ref
-from orchestrator.utils.indicator_normalizer import standardize_indicator, detect_indicator
 from orchestrator.utils.component_normalizer import ComponentNormalizer, normalize_component
 
 __all__ = [
-    'standardize_imacec_time_ref',
-    'standardize_indicator',
-    'detect_indicator',
     'ComponentNormalizer',
     'normalize_component',
 ]

@@ -12,8 +12,8 @@ gatillan desde la pregunta del usuario y cómo impactan la respuesta final
 > **Cambio de arquitectura (importante):** el antiguo monolito
 > `rules/business_rule.py` fue **eliminado**. Las reglas de negocio del
 > post-clasificador viven ahora en el paquete modular
-> [`orchestrator/rules/`](../orchestrator/rules/) (`Rule01`–`Rule18` + reglas de
-> ruteo), orquestadas por `apply_business_rules`.
+> [`orchestrator/rules/`](../orchestrator/rules/) (`Rule01`–`Rule20`),
+> orquestadas por `apply_business_rules`.
 
 ---
 
@@ -23,7 +23,7 @@ gatillan desde la pregunta del usuario y cómo impactan la respuesta final
 | --- | --- |
 | Reglas del post-clasificador (mutan entidades) | [`orchestrator/rules/`](../orchestrator/rules/README.md) |
 | Aplicación de reglas en el pipeline | `orchestrator/graph/nodes/data.py` (`apply_business_rules(ent)`) |
-| Reglas de ruteo (out-of-scope, calendario, saludo) | [`orchestrator/rules/routing.py`](../orchestrator/rules/routing.py), consumidas por `orchestrator/graph/nodes/ingest.py` |
+| Ruteo del grafo (chitchat / fuera de alcance / data / rag / calendario) | árbol sobre las 5 cabezas del clasificador, `orchestrator/graph/nodes/router.py` (las ex reglas de ruteo `Rule05/06/Greeting` fueron eliminadas) |
 | Render del tipo de respuesta | `orchestrator/data/response.py` |
 | Catálogo / selección de serie | `orchestrator/catalog/` + `orchestrator/data/` |
 
@@ -75,7 +75,8 @@ El catálogo completo está en
 | `Rule16` | PIB con horizonte plurianual → frecuencia anual. |
 | `Rule17` | "Región que más/menos creció" → cuadro regional. |
 | `Rule18` | PIB por actividad → `yoy` por defecto. |
-| `Rule05` / `Rule06` / `RuleGreeting` | Ruteo: fuera de alcance / calendario / saludo. |
+| `Rule19` | Per cápita → cuadro sin desglose por actividad (`has_activity=0`). |
+| `Rule20` | Ahorro externo → cuadro propio (`has_investment=0`, sin filtro de precio). |
 
 > Las categorías `08` y `11` son **huecos históricos** de numeración; no se
 > renumeran las reglas existentes.
@@ -90,7 +91,7 @@ El catálogo completo está en
 | Cambiar el **orden** de aplicación | `_RULES_PIPELINE` en [`pipeline.py`](../orchestrator/rules/pipeline.py) (¡con tests de regresión!) |
 | Cambiar **redacción / tono** de la respuesta | `orchestrator/data/response.py` |
 | Cambiar **mapeo de serie / cobertura** | `orchestrator/catalog/` (metadatos del catálogo) |
-| Cambiar **ruteo** (out-of-scope, calendario, saludo) | [`routing.py`](../orchestrator/rules/routing.py) + `orchestrator/graph/nodes/ingest.py` |
+| Cambiar **ruteo** (chitchat / alcance / data / rag) | umbrales y árbol en `orchestrator/graph/nodes/router.py` (`ROUTER_TAU_*`) |
 
 ---
 
@@ -105,7 +106,7 @@ El catálogo completo está en
 | `PIB de 1985` | `Rule13` (piso histórico) | serie histórica empalmada con nota de piso |
 | `crecimiento de Chile en los últimos 10 años` | `Rule15` + `Rule16` | PIB anual de horizonte plurianual |
 | `cuánto pesa la minería en el PIB` | `Rule10` (share) | participación (% sobre el PIB) |
-| `cuál es el dólar` / `quién es la presidenta` | `Rule05` (fuera de alcance) | bloqueo con guardrail "solo PIB/IMACEC" |
+| `cuál es el dólar` / `quién es la presidenta` | cabeza `scope` del router (< τ) | bloqueo con guardrail "solo PIB/IMACEC" |
 
 ---
 
@@ -113,7 +114,7 @@ El catálogo completo está en
 
 1. Identifica si el cambio es de **negocio** ([`orchestrator/rules/`](../orchestrator/rules/)) o de **redacción** (`response.py`).
 2. Si tocas el pipeline, respeta el orden de `_RULES_PIPELINE` (hay dependencias documentadas).
-3. Agrega/actualiza tests en `tests/` (p. ej. `test_rule10_participaciones.py`, `test_followup_routing.py`, `test_out_of_scope_gate.py`).
+3. Agrega/actualiza tests en `tests/` (p. ej. `test_rule10_participaciones.py`, `test_rules_pipeline_order.py`, `test_out_of_scope_gate.py`).
 4. Si expones símbolos nuevos, sincroniza `__all__` (`orchestrator/rules/__init__.py`) y `tools/check_files_rules.py`.
 
 ## Documentación relacionada

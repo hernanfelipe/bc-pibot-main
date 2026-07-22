@@ -1,5 +1,6 @@
 from orchestrator.rules import ResolvedEntities, apply_business_rules
 from orchestrator.data.catalog_data_search import search_output_payloads
+from tests._env import data_store_dir
 
 
 def test_imacec_before_1996_is_clamped_and_hist_is_zero():
@@ -33,7 +34,7 @@ def test_hist_default_still_zero_when_no_period_is_provided():
 
 def test_search_with_hist_zero_matches_non_historical_payloads():
     matches = search_output_payloads(
-        "orchestrator/memory/data_store",
+        data_store_dir(),
         indicator="imacec",
         hist=0,
     )
@@ -42,7 +43,7 @@ def test_search_with_hist_zero_matches_non_historical_payloads():
 
 def test_search_with_hist_one_matches_historical_payloads():
     matches = search_output_payloads(
-        "orchestrator/memory/data_store",
+        data_store_dir(),
         indicator="pib",
         hist=1,
     )
@@ -128,7 +129,7 @@ def test_earliest_pib_sa_resolves_to_payload_not_empty():
     )
     apply_business_rules(ent)
     kwargs = _build_search_kwargs(ent)
-    matches = search_output_payloads("orchestrator/memory/data_store", **kwargs)
+    matches = search_output_payloads(data_store_dir(), **kwargs)
     assert len(matches) >= 1, f"Q3 sin matches con kwargs={kwargs}"
 
 

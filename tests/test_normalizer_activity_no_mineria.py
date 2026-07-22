@@ -1,4 +1,10 @@
 from orchestrator.normalizer.normalizer import normalize_entities
+from orchestrator.rules.entity_rules import HeadContext, apply_entity_rules
+
+
+def _resolve(entities, ctx=None):
+    """Normaliza + aplica las reglas — los dos pasos que hace el nodo classify."""
+    return apply_entity_rules(entities, normalize_entities(entities), ctx or HeadContext())
 
 
 def test_pib_no_minero_normalizes_outside_contribution_mode():
@@ -8,7 +14,7 @@ def test_pib_no_minero_normalizes_outside_contribution_mode():
         "period": ["durante el 2024"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="range")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="range"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["activity"] == ["no_mineria"]
@@ -21,7 +27,7 @@ def test_pib_no_minero_is_not_normalized_in_contribution_mode():
         "period": ["durante el 2024"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="contribution", req_form="range")
+    normalized = _resolve(entities, HeadContext(calc_mode="contribution", req_form="range"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["activity"] == []
@@ -34,7 +40,7 @@ def test_imacec_no_minero_normalizes_to_no_mineria():
         "period": ["durante el 2024"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="range")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="range"))
 
     assert normalized["indicator"] == ["imacec"]
     assert normalized["activity"] == ["no_mineria"]
@@ -48,12 +54,7 @@ def test_pib_regional_activity_restricts_to_regional_catalog():
         "period": ["durante el 2024"],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="yoy",
-        req_form="range",
-        intents={"region": {"label": "specific"}},
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="range", region_label="specific"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["region"] == ["metropolitana"]
@@ -68,12 +69,7 @@ def test_pib_regional_activity_allows_bienes():
         "period": ["durante el 2024"],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="yoy",
-        req_form="range",
-        intents={"region": {"label": "specific"}},
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="range", region_label="specific"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["region"] == ["metropolitana"]

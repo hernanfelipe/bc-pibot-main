@@ -3,7 +3,7 @@
 > Parte de la [documentación detallada de PIBot](README.md).
 > Anterior: [01 · Grafo LangGraph](01-grafo-langgraph.md) · Siguiente: [03 · Reglas de negocio](03-reglas-de-negocio.md)
 
-Este documento explica cómo PIBot entiende una pregunta y decide por qué rama del grafo responderla. Cubre el nodo `classify` (trae la predicción del microservicio clasificador y la guarda **cruda** en `ClassificationResult`) y el nodo `router`, que implementa el **árbol de decisión** sobre los scores de las 5 cabezas binarias del clasificador setfit. La **normalización de entidades NO ocurre aquí**: corre recién en el nodo DATA (`normalize_classification`), ver §2.
+Este documento explica cómo PIBot entiende una pregunta y decide por qué rama del grafo responderla. Cubre el nodo `classify` — que trae la predicción del microservicio clasificador, **normaliza las entidades y aplica las reglas de entidad** (§2) — y el nodo `router`, que implementa el **árbol de decisión** sobre los scores de las 5 cabezas binarias del clasificador setfit. La predicción entra **cruda** a `ClassificationResult` y sale de `classify` con las entidades ya canónicas: el `router` y `rag` las leen, y el nodo DATA **ya no normaliza nada**.
 
 > **Cambio de arquitectura (2026-07):** el antiguo nodo `intent` — con sus gates
 > regex (`RuleGreeting`, `Rule05_FueraDeAlcance`, `Rule06_Calendario`, override
@@ -15,10 +15,12 @@ Este documento explica cómo PIBot entiende una pregunta y decide por qué rama 
 
 | Archivos que cubre | Rol |
 |---|---|
-| `orchestrator/graph/nodes/classify.py` | Nodo classify + registro en intent store |
-| `orchestrator/classifier/classifier_agent.py` | Cliente del microservicio `PREDICT_URL`, `ClassificationResult` (+ `router_scores`) |
+| `orchestrator/graph/nodes/classify.py` | Nodo classify: orquesta 2 pasos (clasificar → `resolve_entities`), sin lógica propia |
+| `orchestrator/classifier/classifier_agent.py` | Cliente del microservicio `PREDICT_URL`; guarda la predicción **cruda** en `ClassificationResult` |
+| `orchestrator/classifier/models.py` | Dataclasses del contrato tipado (`ClassificationResult`, `HeadPrediction`…). No deciden nada |
+| `orchestrator/normalizer/normalizer.py` (+ `_vocab.py`, `_text.py`, `_period.py`) | Traduce **valores** de entidad a su forma canónica (`normalize_entities`). No inventa defaults, y su salida sola **no es usable** |
+| `orchestrator/rules/entity_rules.py` | Reglas N1–N12 (defaults) + N14. **`resolve_entities`: la única entrada del nodo**, atómica |
 | `orchestrator/graph/nodes/router.py` | **Árbol de decisión**: `resolve_tree_route` + `make_router_node` |
-| `orchestrator/normalizer/normalizer.py` (+ `_vocab.py`, `_text.py`, `_period.py`) | Normalización de entidades |
 | `orchestrator/graph/nodes/ingest.py` | Nodo ingest (sesión + memoria) |
 
 ---
@@ -49,7 +51,7 @@ PIBot **no clasifica localmente**: los modelos viven en un microservicio aparte 
       "req_form":   { "label": "range",    "confidence": 0.99 }
     },
     "entities":            { "indicator": ["pib"], "period": ["2024"] },
-    "entities_normalized": { "...": "lo publica el nodo DATA al normalizar, ver §2" }
+    "entities_normalized": { "...": "lo publica el nodo classify al aplicar las reglas, ver §2" }
   }
 }
 ```
@@ -70,7 +72,7 @@ Semántica de cada *head*:
 
 Los scores se convierten a **P(clase 1)** con `BinaryHeadPrediction.from_payload` (models), llamado directo una vez por cabeza en `_classify_via_predict_api` (classifier_agent — sin función intermedia: son 5 nombres fijos conocidos, mismo patrón que los heads finos de `intents`), y se materializan como **cabezas tipadas** en `classification.routing` (`macro`/`scope`/`data`/`metodologia`/`calendario`, cada una `BinaryHeadPrediction(p_true, label, confidence)`; el router consume la propiedad derivada `routing.scores = {head: p_true}`). La conversión es **label-aware**: `confidence` es la confianza del label *predicho*, así que `score = confidence si label==1, si no 1-confidence` — coercer la confianza cruda invertiría los rechazos confiados (p. ej. "dólar" con `scope={label:0, confidence:0.9997}` necesita score ≈ 0.0003, no 0.9997, para que el gate lo bloquee). Las entradas legacy de `routing` que no son cabezas (`intent`, `context`, con labels string) nunca se leen (solo se consultan las 5 claves conocidas, no se itera el dict). (El bloque alternativo `routing_tree` — contrato anterior a la API 1.1.0 — fue retirado.) Si la respuesta **no trae** cabezas de ruteo, el router lo loguea como error y rutea a **fallback** (default seguro; nunca crashea).
 
-El resto del resultado se materializa en `ClassificationResult`, dividido en `routing` (`RoutingSignals`: 5 cabezas binarias tipadas + bloque crudo) y `series` (`SeriesSignals`: heads tipados `HeadPrediction(label, confidence)` — `calc_mode`, `activity`, `region`, `investment`, `req_form` — más `series.entities`, un `EntitySignals` con el NER crudo en `raw`; `normalized` queda **vacío** hasta que el nodo DATA invoque `normalize_classification`), junto al payload completo `predict_raw` tal cual lo entregó la API — autoritativo para **parametrizar el nodo DATA** (`interpretation.entities_normalized` se publica en `predict_raw` recién al normalizar). No hay head `intent`: la intención de la consulta la decide el árbol del router sobre `routing.scores` (el `routing.intent` legacy de la API vieja queda solo en `routing.raw` para trazabilidad).
+El resto del resultado se materializa en `ClassificationResult`, dividido en `routing` (`RoutingSignals`: 5 cabezas binarias tipadas + bloque crudo) y `series` (`SeriesSignals`: heads tipados `HeadPrediction(label, confidence)` — `calc_mode`, `activity`, `region`, `investment`, `req_form` — más `series.entities`, un `EntitySignals` con el NER crudo en `raw`; `normalized` lo llena el propio nodo classify en el paso 2), junto al payload completo `predict_raw` tal cual lo entregó la API — autoritativo para **parametrizar el nodo DATA** (`interpretation.entities_normalized` lo publica `resolve_entities`). No hay head `intent`: la intención de la consulta la decide el árbol del router sobre `routing.scores` (el `routing.intent` legacy de la API vieja queda solo en `routing.raw` para trazabilidad).
 
 El contrato central del sistema queda: *`routing` decide la rama; `interpretation` parametriza la rama DATA*.
 
@@ -78,47 +80,87 @@ Trazabilidad: el `predict_raw` completo se emite por logger (`[PREDICT_API] resp
 
 ---
 
-## 2. Normalización de entidades (`orchestrator/normalizer/`)
+## 2. Normalización + reglas de entidad (nodo `classify`)
 
-Las entidades crudas del NER se **normalizan localmente** con `normalize_entities(...)`, de modo que la lógica de normalización queda versionada junto al bot y no en el microservicio. El punto de entrada es `normalize_classification(classification)`, que vive en el propio **nodo DATA** (`orchestrator/graph/nodes/data.py`) — el único consumidor que necesita valores canónicos; el clasificador guarda solo las señales crudas y las rutas rag/fallback nunca normalizan. El paquete está dividido en:
+Las entidades crudas del NER se procesan **localmente** (no en el microservicio), en **dos pasos** que el nodo `classify` invoca con **una sola llamada atómica**:
+
+```python
+from orchestrator.classifier import classify_question
+from orchestrator.rules      import resolve_entities
+
+classification = classify_question(question)   # 1. predicción cruda de la intent-api
+resolve_entities(classification)               # 2. traduce + aplica reglas (ATÓMICO)
+```
+
+Por dentro, `resolve_entities` corre los dos pasos —pero el intermedio **nunca se publica**:
+
+```python
+translated = normalize_entities(raw)                     # orchestrator/normalizer — LOCAL
+resolved   = apply_entity_rules(raw, translated, ctx)    # orchestrator/rules — los defaults
+series.entities.normalized = resolved                    # solo el FINAL sale
+```
+
+La separación es la idea central: **normalizar** es traducir lo que el usuario dijo (`"santiago"` → `metropolitana`); **las reglas** deciden lo que no dijo (si no mencionó estacionalidad, ¿cuál corresponde?). Son cosas distintas y por eso viven en paquetes distintos.
+
+> **⚠️ Por qué es una sola llamada.** La traducción por sí sola devuelve una cáscara —`activity` vacía (su vocabulario depende del indicador **final**), `indicator` vacío si el span era genérico, `period` como fechas sueltas en vez de rango—. Si eso se publicara y las reglas fallaran, el nodo DATA buscaría una serie con `activity: []`, **indistinguible** de *"el usuario no mencionó ninguna actividad"*: correría con basura sin poder detectarlo. Con `resolve_entities`, un fallo deja `normalized` **vacío** (`classification_status = "normalize_error"`), que el nodo DATA sí sabe manejar.
+
+Corre en `classify` —y no en `data`, junto al resto de las reglas— por una **restricción dura del grafo**: el `router` lee `entities.normalized["indicator"]` y `rag` lee las entidades para el prompt, ambos **antes** de que el nodo `data` exista.
+
+### 2.1 Paso 2 — `orchestrator/normalizer/`: traduce valores
+
+`normalize_entities(raw)` lleva cada span a su forma canónica y **nada más**. Si no hay señal devuelve `[]`; no inventa defaults. **Su salida sola no es usable** — la consume `resolve_entities`, que la completa con las reglas. El paquete:
 
 - `_vocab.py` — vocabularios canónicos (única fuente de verdad): `INDICATOR_TERMS`, `SEASONALITY_TERMS`, `FREQUENCY_TERMS`, `ACTIVITY_TERMS_IMACEC`, `ACTIVITY_TERMS_PIB`, `ACTIVITY_TERMS_PIB_REGIONAL`, `REGION_TERMS`, `PRICE_TERMS`, `INVESTMENT_TERMS`, `MONTHS`, `MONTH_ALIASES`, `DECADE_WORDS`, `ROMAN_QUARTERS`, `SPANISH_NUMBER_WORDS`, …
-- `_text.py` — normalización de texto (minúsculas, sin tildes) y **fuzzy matching** contra vocabulario (`fuzzy_match`, `best_vocab_key`), tolerante a faltas de ortografía.
+- `_text.py` — normalización de texto (minúsculas, sin tildes) y **fuzzy matching** contra vocabulario (`fuzzy_match`, `best_vocab_key`), tolerante a faltas de ortografía. Prioriza variantes negativas cuando el input contiene "no" ("no minero" → `no_mineria`).
 - `_period.py` — parseo y resolución de períodos: referencias relativas ("mes pasado", "último trimestre"), trimestres romanos, décadas, "últimos N meses/años", con ancla temporal `reference_now()`.
 
-Reglas de negocio del normalizador, en orden (docstring de `normalizer.py:21-41`):
+También separa conjunciones ("comercio y transporte" → dos subvalores), salvo que la frase completa ya matchee bien.
 
-1. **Fuzzy matching** por entidad contra su vocabulario; se priorizan variantes negativas cuando el input contiene "no" ("no minero" → `no_mineria`).
-2. **Separación compuesta**: "comercio y transporte" se divide en subvalores, salvo que la frase completa ya matchee bien.
-3. **Inferencia indicator/frequency**: (a) frequency explícita ⇒ deriva indicator; (b) hay region/investment ⇒ `indicator=pib`; (c) hay period ⇒ frequency según granularidad; (d) **fallback: `imacec`/`m`** (default que luego corrigen varias reglas de negocio, ver [03](03-reglas-de-negocio.md)).
-4. **Inferencia seasonality**: `prev_period` ⇒ `sa`; `yoy`/`original`/`contribution`/vacío ⇒ `nsa`; PIB regional ⇒ siempre `nsa`.
-5. **Resolución de period**: siempre rango `[inicio, fin]` en `YYYY-MM-DD`.
+El normalizer **no conoce al clasificador en runtime**: nada de `HeadPrediction` ni umbrales de confianza, y la anotación de `ClassificationResult` vive bajo `TYPE_CHECKING`, así que ese import nunca se ejecuta. Sigue siendo una librería de vocabulario y parsing que solo importa stdlib y sus propios submódulos.
 
-Una coerción posterior (también dentro de `normalize_classification`, en el
-nodo DATA) ajusta los heads del clasificador con lo normalizado:
+### 2.2 Paso 3 — `orchestrator/rules/`: decide los defaults
 
-- `coerce_req_form_from_period_and_frequency` — si el período resuelto cubre varios sub-períodos, fuerza `req_form='range'` (conservando la confianza del modelo).
+`apply_entity_rules(raw, normalized, ctx)` (`entity_rules.py`) rellena lo que el usuario **no dijo**; `resolve_entities` (mismo archivo) es la entrada atómica que lo aplica al `ClassificationResult`. Son las reglas **N1–N12**, catalogadas en [`REGLAS_FUERA_DE_RULES.md`](../REGLAS_FUERA_DE_RULES.md) (ese catálogo describe bien **qué hace** cada regla, pero su columna `Ubicación` es **previa a este refactor**: hoy N1–N12 viven en `rules/entity_rules.py`, no en `normalizer.py`):
 
-El caso `specific` sin entidad normalizada que lo respalde NO se coerciona
-aquí: lo maneja el nodo DATA con las instrucciones prevalidadas de
-`orchestrator/data/_instructions.py`.
+1. **Inferencia indicator/frequency** (N1, N7, N9, N10, N12): indicador genérico o ausente ⇒ se deriva de la frecuencia `{"m":imacec, "q":pib, "a":pib}`; hay región/inversión ⇒ `indicator=pib` (trimestral); hay período ⇒ frecuencia según granularidad; **fallback `imacec`/`m`**.
+2. **Default de seasonality** (N2, N8): `prev_period` ⇒ `sa`; `yoy`/`original`/`contribution`/vacío ⇒ `nsa`; PIB regional ⇒ siempre `nsa`.
+3. **Actividad** (N3): se re-traduce contra el indicador **final** (el vocabulario cambia entre IMACEC / PIB nacional / PIB regional); "no minero" se descarta en PIB-contribución, que no tiene ese desglose.
+4. **Price nominal** (N6): si el NER absorbió "nominales" / "precios corrientes" dentro de otro span, `price="co"`.
+5. **Promoción a indicador propio** (N5, N11): per cápita ⇒ `pib_per_capita` (+ frecuencia anual); ahorro externo ⇒ `ahorro_externo` / `ahorro_externo_pib`.
+6. **Resolución de period**: con la frecuencia **final**, siempre a rango `[inicio, fin]` en `YYYY-MM-DD` (`_period.resolve_period`).
 
-**Umbral de confianza**: `INTENT_CONFIDENCE_THRESHOLD = 0.65` (`routing_utils.py:7`, configurable con `PIBOT_INTENT_CONFIDENCE_THRESHOLD`). El nodo DATA lo aplica a los heads `activity`/`region`/`investment`: bajo el umbral, el label se trata como `none` (`orchestrator/graph/nodes/data.py:68-82`).
+El contexto de la pregunta llega en un `HeadContext` (`entity_rules.py:73`) con los labels **ya resueltos a string**: este módulo tampoco ve `HeadPrediction` ni umbrales.
+
+> ⚠️ Varias de estas reglas **duplican** reglas del pipeline de datos (N2↔Rule02, N9/N12↔Rule03/04/16, N6↔Rule09) y **hoy corren las dos capas**. Ver [03 · Reglas de negocio](03-reglas-de-negocio.md).
+
+### 2.3 Los HEADS: leerlos y corregirlos
+
+- **Leer** un head es leer su `label`. Llega canónico (`strip().lower()`, en `HeadPrediction.from_payload`) y **se respeta tal cual**: la `confidence` que viene con cada head es trazabilidad —se guarda y se loguea— pero nadie la consulta para decidir. Los dos lugares que leen heads son `resolve_entities` (al armar el `HeadContext`) y el nodo `data` (al armar `ResolvedEntities`); de ahí para abajo todos son strings.
+- **Corregir** el head `req_form` — `coerce_req_form_from_period_and_frequency` (`rules/entity_rules.py`, regla **N14**). Si el período resuelto cubre varios sub-períodos, `point`/`specific_point` → `range` (conservando la confianza del modelo). Es la única regla que reescribe una predicción. Vive con las reglas porque opera sobre datos planos —un string y un dict—, no sobre un `HeadPrediction`.
+
+El caso `specific` sin entidad normalizada que lo respalde NO se coerciona: lo maneja el nodo DATA con las instrucciones prevalidadas de `orchestrator/data/_instructions.py`.
+
+> **Histórico.** Existió un gate de confianza (`INTENT_CONFIDENCE_THRESHOLD = 0.65`, env `PIBOT_INTENT_CONFIDENCE_THRESHOLD`) que degradaba a `"none"` los heads de contexto (activity/region/investment) por debajo del umbral. Se eliminó: era una regla escondida en la capa de tipos, y el label predicho ahora se respeta siempre.
 
 ```mermaid
 sequenceDiagram
     participant CN as nodo classify
     participant API as intent-api (PREDICT_URL)
-    participant DN as nodo data
     participant NR as normalizer
+    participant RU as rules/entity_rules
+    participant RT as nodo router
 
     CN->>API: POST {"text": pregunta}
     API-->>CN: routing + interpretation (heads + NER)
-    CN->>CN: ClassificationResult (crudo)
-    Note over CN,DN: router decide la rama con routing.scores (sin normalizar)
-    DN->>NR: normalize_classification → normalize_entities(entities, calc_mode, req_form, intents)
-    NR-->>DN: entities_normalized (canónicas + period rango ISO)
-    DN->>DN: coerce_req_form + publica entities_normalized en predict_raw
+    CN->>CN: 1. ClassificationResult (crudo)
+    CN->>RU: 2. resolve_entities (ATÓMICO)
+    RU->>NR: normalize_entities(raw)
+    NR-->>RU: traducción (LOCAL: no se publica)
+    RU->>RU: apply_entity_rules → defaults N1–N12 + period como rango ISO
+    RU->>RU: coerce req_form (N14)
+    RU-->>CN: solo el resultado FINAL → entities.normalized + predict_raw
+    CN->>RT: ClassificationResult ya resuelto
+    Note over RT: el router decide la rama con routing.scores<br/>(y lee entities.normalized["indicator"])
 ```
 
 ---
@@ -180,8 +222,8 @@ El modelo setfit ya no tiene cabeza `context` y la resolución followup (`standa
 
 Al final, el nodo:
 
-- escribe `intent = {macro_cls (derivado de τ_macro), intent_cls (tabla §3.1), context_cls='standalone', context_mode:=decision}` — mantiene el contrato que consumen memoria e intent store;
-- fusiona en `entities[0]` la entidad del turno previo (`extract_latest_entity_from_history`: indicator, activity, seasonality, region, investment, price, frequency, period) **sin sobreescribir**, y encima aplica los **spans NER crudos** (`entities.raw`) del turno actual **con sobreescritura** — la pregunta vigente manda sobre lo heredado; los valores canónicos existen recién tras normalizar en el nodo DATA;
+- escribe `intent = {macro_cls (derivado de τ_macro), intent_cls (tabla §3.1), context_cls='standalone', context_mode:=decision}` — mantiene el contrato que consume la memoria (el intent store fue eliminado, ver §4);
+- fusiona en `entities[0]` la entidad del turno previo (`extract_latest_entity_from_history`: indicator, activity, seasonality, region, investment, price, frequency, period) **sin sobreescribir**, y encima aplica los **spans NER crudos** (`entities.raw`) del turno actual **con sobreescritura** — la pregunta vigente manda sobre lo heredado. Que `entities[0]` lleve spans crudos y no canónicos es **por contrato** con `session.py`/`suggestions.py`, que heredan entre turnos (`router.py:238-241`), no por falta de normalización: los valores canónicos ya existen en `series.entities.normalized` desde `classify`, y el propio router los lee para el override "primer dato" (`_canonical_indicator`, `router.py:207-219`);
 - publica en el state: `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores` y el envelope `intent` (el nodo RAG lee `calendar_intent`; el nodo fallback lee `fallback_case`).
 
 La arista condicional del grafo (`_route_from_router`, `agent_graph.py`) solo valida la decisión contra el conjunto `{data, rag, fallback, out_of_scope}`; cualquier valor desconocido cae a `fallback`.

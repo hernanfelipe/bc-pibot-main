@@ -5,10 +5,22 @@ from orchestrator.memory.memory_adapter import MemoryAdapter
 
 @pytest.fixture()
 def memory_adapter(monkeypatch):
-    """Return a MemoryAdapter that always uses the local fallback paths."""
+    """Return a MemoryAdapter that always uses the local fallback paths.
+
+    ``REQUIRE_PG_MEMORY`` también hay que borrarla, y es la que más muerde: el
+    ``.env`` del repo la trae en ``true`` (:49) y ``config.py`` hace ``load_dotenv()``,
+    que **escribe en os.environ**. En la suite completa basta con que cualquier test
+    importe ``config`` (vía el clasificador) para que se filtre acá, y entonces
+    ``MemoryAdapter.__init__`` levanta ``RuntimeError`` (``memory_adapter.py:95``)
+    porque exige Postgres y estamos forzando el fallback en memoria.
+
+    Aislado el módulo pasaba, y en la suite daba 4 ERRORs: contaminación entre tests,
+    no un problema del adapter.
+    """
     monkeypatch.delenv("PG_DSN", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("PG_LOCALHOST_DSN", raising=False)
+    monkeypatch.delenv("REQUIRE_PG_MEMORY", raising=False)
     return MemoryAdapter(pg_dsn="")
 
 

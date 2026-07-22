@@ -1,7 +1,13 @@
 from datetime import datetime
 
-import orchestrator.normalizer.normalizer as normalizer_mod
+import orchestrator.normalizer._period as period_mod
 from orchestrator.normalizer.normalizer import normalize_entities
+from orchestrator.rules.entity_rules import HeadContext, apply_entity_rules
+
+
+def _resolve(entities, ctx=None):
+    """Normaliza + aplica las reglas — los dos pasos que hace el nodo classify."""
+    return apply_entity_rules(entities, normalize_entities(entities), ctx or HeadContext())
 
 
 def _expected_prev_month_range() -> list[str]:
@@ -75,7 +81,7 @@ def test_point_ultimo_trimestre_uses_previous_quarter():
         "period": ["ultimo trimestre"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["period"] == _expected_prev_quarter_range()
 
@@ -86,7 +92,7 @@ def test_point_ultimo_mes_uses_previous_month():
         "period": ["ultimo mes"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["period"] == _expected_prev_month_range()
 
@@ -97,7 +103,7 @@ def test_point_mes_pasado_uses_previous_month():
         "period": ["mes pasado"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["period"] == _expected_prev_month_range()
 
@@ -109,7 +115,7 @@ def test_point_ultimo_dato_disponible_uses_frequency_q():
         "period": ["ultimo dato disponible"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["period"] == _expected_prev_quarter_range()
 
@@ -121,7 +127,7 @@ def test_point_mas_reciente_uses_frequency_m():
         "period": ["mas reciente"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["period"] == _expected_prev_month_range()
 
@@ -132,7 +138,7 @@ def test_point_ultimo_mes_infieres_m_frequency_for_pib():
         "period": ["ultimo mes"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["m"]
 
@@ -143,7 +149,7 @@ def test_range_generic_indicator_with_1960_inferrs_pib_annual_and_full_year_peri
         "period": ["1960"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="range")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="range"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["frequency"] == ["a"]
@@ -156,7 +162,7 @@ def test_range_imacec_with_year_only_keeps_monthly_frequency_without_period_infe
         "period": ["durante el 2020"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="range")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="range"))
 
     assert normalized["indicator"] == ["imacec"]
     assert normalized["frequency"] == ["m"]
@@ -169,7 +175,7 @@ def test_point_pib_este_mes_inferrs_monthly_frequency_and_current_month_period()
         "period": ["este mes"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["frequency"] == ["m"]
@@ -191,7 +197,7 @@ def test_point_pib_trimestre_en_curso_inferrs_quarterly_frequency_and_current_qu
         "period": ["trimestre en curso"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["q"]
     assert normalized["period"] == [
@@ -207,7 +213,7 @@ def test_imacec_explicit_annual_frequency_is_preserved():
         "period": ["2025"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["indicator"] == ["imacec"]
     assert normalized["frequency"] == ["a"]
@@ -220,7 +226,7 @@ def test_point_imacec_first_quarter_without_year_detects_current_year_range():
         "period": ["1er trimestre"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["m"]
     assert normalized["period"] == [f"{now.year:04d}-01-01", f"{now.year:04d}-03-31"]
@@ -232,7 +238,7 @@ def test_point_imacec_month_abbreviation_detects_period():
         "period": ["sep 2024"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["m"]
     assert normalized["period"] == ["2024-09-01", "2024-09-30"]
@@ -244,7 +250,7 @@ def test_range_pib_decade_reference_detects_full_decade():
         "period": ["años 90"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="range")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="range"))
 
     assert normalized["frequency"] == ["a"]
     assert normalized["period"] == ["1990-01-01", "1999-12-31"]
@@ -256,72 +262,72 @@ def test_point_pib_split_period_tokens_ignores_preposition_token():
         "period": ["en", "marzo del 2025"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["m"]
     assert normalized["period"] == ["2025-03-01", "2025-03-31"]
 
 
 def test_point_pib_primer_trimestre_del_ano_pasado_uses_q1_previous_year(monkeypatch):
-    monkeypatch.setattr(normalizer_mod, "_reference_now", lambda: datetime(2026, 3, 3))
+    monkeypatch.setattr(period_mod, "reference_now", lambda: datetime(2026, 3, 3))
     entities = {
         "indicator": ["pib"],
         "period": ["primer trimestre del año pasado"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["q"]
     assert normalized["period"] == ["2025-01-01", "2025-03-31"]
 
 
 def test_point_imacec_mes_del_ano_antepasado_uses_same_month_two_years_back(monkeypatch):
-    monkeypatch.setattr(normalizer_mod, "_reference_now", lambda: datetime(2026, 3, 3))
+    monkeypatch.setattr(period_mod, "reference_now", lambda: datetime(2026, 3, 3))
     entities = {
         "indicator": ["imacec"],
         "period": ["mes del año antepasado"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["m"]
     assert normalized["period"] == ["2024-03-01", "2024-03-31"]
 
 
 def test_point_pib_hace_3_anos_atras_is_annual(monkeypatch):
-    monkeypatch.setattr(normalizer_mod, "_reference_now", lambda: datetime(2026, 3, 3))
+    monkeypatch.setattr(period_mod, "reference_now", lambda: datetime(2026, 3, 3))
     entities = {
         "indicator": ["pib"],
         "period": ["hace 3 años atrás"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["a"]
     assert normalized["period"] == ["2023-01-01", "2023-12-31"]
 
 
 def test_point_pib_hace_dos_trimestres_atras_uses_quarter_shift(monkeypatch):
-    monkeypatch.setattr(normalizer_mod, "_reference_now", lambda: datetime(2026, 3, 3))
+    monkeypatch.setattr(period_mod, "reference_now", lambda: datetime(2026, 3, 3))
     entities = {
         "indicator": ["pib"],
         "period": ["hace dos trimestres atrás"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["frequency"] == ["q"]
     assert normalized["period"] == ["2025-07-01", "2025-09-30"]
 
 
 def test_point_generic_activity_mayo_del_ano_pasado_infers_monthly(monkeypatch):
-    monkeypatch.setattr(normalizer_mod, "_reference_now", lambda: datetime(2026, 3, 3))
+    monkeypatch.setattr(period_mod, "reference_now", lambda: datetime(2026, 3, 3))
     entities = {
         "indicator": ["actividad economicas"],
         "period": ["mayo del año pasado?"],
     }
 
-    normalized = normalize_entities(entities, calc_mode="yoy", req_form="point")
+    normalized = _resolve(entities, HeadContext(calc_mode="yoy", req_form="point"))
 
     assert normalized["indicator"] == ["imacec"]
     assert normalized["frequency"] == ["m"]

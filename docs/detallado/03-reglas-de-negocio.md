@@ -7,10 +7,9 @@ Entre el clasificador y la consulta de datos hay una capa de **política de domi
 
 | Archivos que cubre | Rol |
 |---|---|
-| `orchestrator/rules/_shared.py` | `ResolvedEntities`, `_trace`, hints y helpers comunes |
-| `orchestrator/rules/pipeline.py` | Orden de ejecución (`_RULES_PIPELINE`) + `apply_business_rules` + aliases |
-| `orchestrator/rules/contribution.py`, `seasonality.py`, `imacec.py`, `pib_growth.py`, `prices.py`, `historical.py`, `pib_regional.py`, `pib_activity.py` | Reglas de datos (mutan entidades) |
-| `orchestrator/rules/routing.py` | Reglas de ruteo **deprecadas** (reemplazadas por el router de árbol, ver §4) |
+| `orchestrator/rules/_shared.py` | `ResolvedEntities`, `_trace`, `_LEVEL_HINTS_RE` y helpers comunes |
+| `orchestrator/rules/pipeline.py` | Orden de ejecución (`_RULES_PIPELINE`) + `apply_business_rules` |
+| `orchestrator/rules/contribution.py`, `seasonality.py`, `imacec.py`, `pib_growth.py`, `prices.py`, `historical.py`, `pib_regional.py`, `pib_activity.py`, `catalog_overrides.py` | Reglas de datos (mutan entidades) |
 
 El paquete reemplaza al antiguo monolito `rules/post_classifier.py` (refactor commit `0358514`). El principio rector, formalizado en [`docs/PLAN_CLASIFICADOR_Y_REGLAS.md`](../PLAN_CLASIFICADOR_Y_REGLAS.md): **percepción → clasificador, política → reglas**.
 
@@ -40,6 +39,9 @@ class ResolvedEntities:
     historical_floor_instruction: Optional[str] # instrucción system para el LLM
     date_direction: Optional[str]               # "earliest" (primer dato disponible)
     region_alias_note: Optional[str]            # "antartica_standalone"
+    has_activity_override: Optional[int]        # override del filtro (Rule19)
+    has_investment_override: Optional[int]      # override del filtro (Rule20)
+    drop_price_filter: bool                     # retira price de los kwargs (Rule20)
     question: Optional[str]                     # texto original (para regex léxicas)
     applied_rules: List[Dict]                   # traza de reglas aplicadas
 ```
@@ -52,7 +54,7 @@ Léxico compartido relevante: `_LEVEL_HINTS_RE` (`_shared.py:126-131`) detecta q
 
 ## 2. El pipeline: orden histórico intocable
 
-`apply_business_rules(ent)` (`pipeline.py:67-74`) ejecuta las 16 entradas de `_RULES_PIPELINE` (`pipeline.py:47-64`) en orden, con try/except por regla (un error en una regla se loguea y no aborta el resto). El comentario del módulo es explícito: **NO reordenar sin tests de regresión** — hay dependencias implícitas (p. ej. Rule15 debe correr antes que Rule07/09; Rule16 después de Rule04; Rule17 antes de Rule14).
+`apply_business_rules(ent)` ejecuta las 18 entradas de `_RULES_PIPELINE` en orden, con try/except por regla: un error en una regla se loguea, deja una entrada `ERROR` en `ent.applied_rules` y no aborta el resto. El comentario del módulo es explícito: **NO reordenar sin tests de regresión** — hay dependencias implícitas (p. ej. Rule15 debe correr antes que Rule07/09; Rule16 después de Rule04; Rule17 antes de Rule14; Rule19/Rule20 al final porque leen el `indicator_ent` final) — y `tests/test_rules_pipeline_order.py` pinnea el orden.
 
 ```mermaid
 flowchart TD
@@ -72,7 +74,9 @@ flowchart TD
     R17 --> R14["14. Rule14 PIB regional default YoY"]
     R14 --> R18["15. Rule18 PIB actividad default YoY"]
     R18 --> R12["16. Rule12 flag Antártica\nnota de alias geográfico"]
-    R12 --> Z[ResolvedEntities post-reglas\n→ búsqueda en data_store]
+    R12 --> R19["17. Rule19 per cápita\nhas_activity_override=0"]
+    R19 --> R20["18. Rule20 ahorro externo\nhas_investment_override=0 + sin filtro price"]
+    R20 --> Z[ResolvedEntities post-reglas\n→ búsqueda en data_store]
 ```
 
 Quién lo invoca: el nodo DATA, inmediatamente después de extraer las entidades del estado (`orchestrator/graph/nodes/data.py:323`).
@@ -89,11 +93,15 @@ Formato: **Trigger** (condiciones AND) → **Efecto**. Todas las citas de compor
   - *Path 2* (fallback léxico): regex `INTENT_RE` ("cuánto pesa", "qué porcentaje", "participación", "peso del/en") **y** contexto de inversión (`investment_cls ∈ {specific, general}` o `investment_ent` presente).
 - **Efecto**: `calc_mode='share'`, `frequency='a'`, `price='co'`; si `investment_cls='none'` → `'general'`. (Las participaciones del BCCh se publican como % del PIB anual a precios corrientes.)
 
-### CAT02 — `Rule02_VariacionesDesest` (`seasonality.py:34-121`)
-Dos reglas de datos + un predicado de ruteo:
+### CAT02 — `Rule02_VariacionesDesest` (`seasonality.py`)
+Dos reglas de datos:
 - **`natural_freq_is_prev_period`**: si la pregunta pide "variación mensual" (IMACEC) o "variación trimestral" (PIB) **sin** keywords interanuales (`YOY_KEYWORDS_RE`: "interanual", "12 meses", "mismo período del año…") y `calc_mode ∉ {contribution, share, prev_period}` → `calc_mode='prev_period'`, `seasonality='sa'`, y si faltaba indicador lo infiere del verbo (mensual→imacec, trimestral→pib). Racional: la "variación mensual/trimestral" en frecuencia natural es contra t-1 sobre la serie desestacionalizada, no la interanual.
 - **`sa_implies_prev_period`**: serie ya `sa` + `calc_mode ∈ {vacío, original}` + sin keywords yoy → `calc_mode='prev_period'` (la vista canónica de una serie SA es su variación marginal).
-- **`is_value_desestacionalizado`** (ex-ruteo, deprecado como override): regex `VALUE_DESEST_RE` ("valor/cuánto/nivel/cifra … desestacionaliz…", en ambos órdenes). Antes el nodo intent lo usaba para forzar `intent='value'`; hoy ese caso lo cubre la cabeza `data` del clasificador setfit. El predicado sobrevive como auxiliar de `tests/test_prev_period_200_variants.py`.
+
+> El ex-predicado de ruteo `is_value_desestacionalizado` (regex `VALUE_DESEST_RE`)
+> fue eliminado: el caso "valor desestacionalizado del X" lo rutea la cabeza
+> `data` del clasificador setfit, y su resolución a `prev_period+sa` la cubren
+> las dos reglas de arriba (validado por `tests/test_prev_period_200_variants.py`).
 
 ### CAT01 — `Rule01_ContribucionGrupal` (`contribution.py:32-77`)
 - **`force_general`** — Trigger: `calc_mode='contribution'` + `investment_cls='specific'` + `investment_ent` vacío + sin región. El clasificador marcó inversión específica pero no extrajo cuál ⇒ la pregunta es realmente de contribución grupal. Efecto: `activity_cls_resolved='general'` (abre el desglose completo).
@@ -143,31 +151,41 @@ Disponibilidad histórica por indicador:
 - **Trigger**: `region_ent='magallanes'` (el normalizador mapea "antártica"→"magallanes") pero el texto menciona "antártica" **sin** "magallanes".
 - **Efecto**: `region_alias_note='antartica_standalone'` — no cambia datos; el nodo DATA inyecta una aclaración ("La Antártica es parte de la Región de Magallanes y de la Antártica Chilena") vía `_build_region_alias_note_instruction`.
 
+### CAT19 — `Rule19_PerCapitaCuadro.force_no_activity` (`catalog_overrides.py`)
+- **Trigger**: `indicator_ent='pib_per_capita'`.
+- **Efecto**: `has_activity_override=0`. Los cuadros per cápita (nacional y regional) no se desglosan por actividad; el clasificador puede etiquetar "per cápita" como actividad specific (`has_activity=1`), lo que impediría el match con el cuadro. Migrada desde `data.py::_build_search_kwargs` (donde corría inline, sin traza).
+
+### CAT20 — `Rule20_AhorroExternoCuadro.force_own_cuadro` (`catalog_overrides.py`)
+- **Trigger**: `indicator_ent ∈ {'ahorro_externo', 'ahorro_externo_pib'}`.
+- **Efecto**: `has_investment_override=0` + `drop_price_filter=True`. Ahorro externo es un indicador propio (cuadro CCNN2018_M3), no un componente del Gasto del PIB; su serie solo existe a precios corrientes, y Rule09 fija `price='enc'` por defecto en consultas bare — el filtro de `price` se retira para no dejar la búsqueda sin match. Migrada desde `data.py` (inline, sin traza).
+
 ---
 
-## 4. Reglas de ruteo — DEPRECADAS (reemplazadas por el router de árbol)
+## 4. Reglas de ruteo — ELIMINADAS (reemplazadas por el router de árbol)
 
 > **Estado actual:** `Rule05_FueraDeAlcance`, `Rule06_Calendario` y `RuleGreeting`
-> siguen definidas en `orchestrator/rules/routing.py` pero **nada del camino de
-> decisión las consume**. El ruteo lo decide el árbol de `graph/nodes/router.py`
-> sobre las 5 cabezas del clasificador setfit (ver
+> fueron **eliminadas** junto con `orchestrator/rules/routing.py` y los aliases
+> planos de `pipeline.py` que las sostenían (nada del camino de decisión las
+> consumía desde la llegada del router de árbol). El ruteo lo decide el árbol de
+> `graph/nodes/router.py` sobre las 5 cabezas del clasificador setfit (ver
 > [02 §3](02-clasificacion-y-ruteo.md#3-nodo-router-el-árbol-de-decisión)):
 > saludos/off-topic → cabeza `macro`; fuera-de-alcance → cabeza `scope`;
-> calendario → cabeza `calendario` (ruteo e inyección). Se conservan como
-> referencia histórica y pueden eliminarse cuando el modelo demuestre recall
-> estable en producción.
+> calendario → cabeza `calendario` (ruteo e inyección). La política de alcance
+> sobrevive como blocklist del nodo fallback y texto del system prompt.
 
-Las reglas de **negocio** (CAT01–CAT18) siguen plenamente vigentes: operan
+Las reglas de **negocio** (CAT01–CAT20) siguen plenamente vigentes: operan
 *después* del ruteo, dentro del nodo DATA.
 
 ---
 
-## 5. Aliases de compatibilidad
+## 5. Contrato de símbolos
 
-`pipeline.py` reexporta los nombres planos históricos (`_CALENDAR_INTENT_RE`, `_GREETING_RE`, `_is_out_of_scope`, `_is_value_desestacionalizado`, `_rule_assign_price`, …). Consumidores vigentes:
-
-- `tools/check_files_rules.py` — validador del contrato de símbolos (se corre tras cualquier refactor del paquete; debe quedar 2/2).
-- `tests/test_prev_period_200_variants.py` — usa `_is_value_desestacionalizado` como predicado auxiliar de sus escenarios.
+Los aliases planos históricos de `pipeline.py` (regex `_CALENDAR_INTENT_RE`,
+predicados `_is_*`, wrappers `_rule_*`) fueron eliminados junto con las reglas
+de ruteo. `tools/check_files_rules.py` ahora valida la API pública viva del
+paquete (entradas de los dos pipelines + clases de reglas; debe quedar 2/2
+tras cualquier refactor), y `tests/test_rules_pipeline_order.py` pinnea el
+orden de `_RULES_PIPELINE`.
 
 `orchestrator/graph/nodes/ingest.py` **ya no** importa nada de este paquete (el nodo intent que consumía los gates fue eliminado).
 

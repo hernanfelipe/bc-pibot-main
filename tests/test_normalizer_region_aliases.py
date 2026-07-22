@@ -1,4 +1,11 @@
-from orchestrator.normalizer.normalizer import normalize_entities, normalize_region
+from orchestrator.normalizer.normalizer import normalize_region
+from orchestrator.normalizer.normalizer import normalize_entities
+from orchestrator.rules.entity_rules import HeadContext, apply_entity_rules
+
+
+def _resolve(entities, ctx=None):
+    """Normaliza + aplica las reglas — los dos pasos que hace el nodo classify."""
+    return apply_entity_rules(entities, normalize_entities(entities), ctx or HeadContext())
 
 
 def test_normalize_region_accepts_bernardo_ohiggins_alias():
@@ -19,12 +26,7 @@ def test_normalize_entities_keeps_region_for_bernardo_ohiggins_alias():
         "period": ["2025-10-01", "2025-12-31"],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="original",
-        req_form="point",
-        intents={"region": {"label": "specific"}},
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="original", req_form="point", region_label="specific"))
 
     assert normalized["region"] == ["ohiggins"]
 
@@ -40,12 +42,7 @@ def test_normalize_entities_forces_nsa_for_regional_pib_with_explicit_region():
         "period": ["2025-10-01", "2025-12-31"],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="original",
-        req_form="point",
-        intents={"region": {"label": "specific"}},
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="original", req_form="point", region_label="specific"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["seasonality"] == ["nsa"]
@@ -62,12 +59,7 @@ def test_normalize_entities_forces_nsa_for_regional_pib_with_region_intent_only(
         "period": ["2025-10-01", "2025-12-31"],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="original",
-        req_form="point",
-        intents={"region": {"label": "general"}},
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="original", req_form="point", region_label="general"))
 
     assert normalized["indicator"] == ["pib"]
     assert normalized["seasonality"] == ["nsa"]
@@ -84,11 +76,7 @@ def test_normalize_entities_infers_pib_when_region_present_without_indicator():
         "period": ["2025-10-01", "2025-12-31"],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="original",
-        req_form="point",
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="original", req_form="point"))
 
     assert normalized["indicator"] == ["pib"]
 
@@ -104,11 +92,7 @@ def test_normalize_entities_infers_pib_when_investment_present_without_indicator
         "period": ["2025-10-01", "2025-12-31"],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="original",
-        req_form="point",
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="original", req_form="point"))
 
     assert normalized["indicator"] == ["pib"]
 
@@ -124,16 +108,7 @@ def test_normalize_entities_treats_unknown_indicator_as_generic_imacec_case():
         "period": [],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="prev_period",
-        req_form="latest",
-        intents={
-            "activity": {"label": "specific"},
-            "region": {"label": "none"},
-            "investment": {"label": "none"},
-        },
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="prev_period", req_form="latest", region_label="none", investment_label="none"))
 
     assert normalized["indicator"] == ["imacec"]
     assert normalized["frequency"] == ["m"]
@@ -150,16 +125,7 @@ def test_normalize_entities_treats_bde_as_generic_imacec_case():
         "period": [],
     }
 
-    normalized = normalize_entities(
-        entities,
-        calc_mode="prev_period",
-        req_form="latest",
-        intents={
-            "activity": {"label": "specific"},
-            "region": {"label": "none"},
-            "investment": {"label": "none"},
-        },
-    )
+    normalized = _resolve(entities, HeadContext(calc_mode="prev_period", req_form="latest", region_label="none", investment_label="none"))
 
     assert normalized["indicator"] == ["imacec"]
     assert normalized["frequency"] == ["m"]

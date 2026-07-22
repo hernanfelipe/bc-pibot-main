@@ -32,15 +32,12 @@ import pytest
 from orchestrator.rules import ResolvedEntities, apply_business_rules
 from orchestrator.graph.nodes.data import _build_search_kwargs, _filter_series_by_entities
 from orchestrator.data.catalog_data_search import search_output_payloads
+from tests._env import data_store_dir
 from orchestrator.data._instructions import _is_level_only_query
 from orchestrator.data._prefetch import _build_level_prefetch_messages, _format_level_value
 from orchestrator.data._export import _build_filtered_source_url
 
 
-_DATA_STORE_DIR = (
-    Path(__file__).resolve().parent.parent
-    / "orchestrator" / "memory" / "data_store"
-)
 
 
 def _resolve(ent: ResolvedEntities) -> dict:
@@ -48,7 +45,7 @@ def _resolve(ent: ResolvedEntities) -> dict:
     apply_business_rules(ent)
     ctx = asdict(ent)
     kwargs = _build_search_kwargs(ent)
-    matches = search_output_payloads(str(_DATA_STORE_DIR), **kwargs)
+    matches = search_output_payloads(data_store_dir(), **kwargs)
     out = {
         "price": ent.price,
         "calc_mode_cls": ent.calc_mode_cls,

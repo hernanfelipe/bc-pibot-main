@@ -3,9 +3,23 @@ import types
 import pytest
 
 from orchestrator.classifier import classifier_agent as ca
-from orchestrator.classifier.models import BinaryHeadPrediction
-# La normalización ya no vive en el clasificador: es responsabilidad del nodo data.
-from orchestrator.graph.nodes.data import normalize_classification
+from orchestrator.classifier.models import (
+    BinaryHeadPrediction,
+    ClassificationResult,
+    EntitySignals,
+    SeriesSignals,
+)
+from orchestrator.normalizer import normalize_entities
+from orchestrator.rules import resolve_entities
+
+
+def _classify_steps(result):
+    """Lo que corre el nodo classify tras clasificar: traducir + aplicar reglas.
+
+    Es **una sola llamada** a propósito: ``resolve_entities`` es atómica y el
+    intermedio (la traducción sin reglas) nunca se publica.
+    """
+    return resolve_entities(result)
 
 
 def test_predict_raw_uses_interpretation(monkeypatch):
@@ -33,19 +47,59 @@ def test_predict_raw_uses_interpretation(monkeypatch):
     assert result.predict_raw["interpretation"]["words"] == predict_response["interpretation"]["words"]
     assert result.predict_raw["interpretation"]["slot_tags"] == predict_response["interpretation"]["slot_tags"]
     assert result.series.entities.raw["indicator"] == ["imacec"]
-    # El clasificador solo trae y guarda el payload crudo: entities.normalized
-    # queda vacío y predict_raw sin entities_normalized hasta que el nodo data
-    # invoque normalize_classification.
+    # _classify_via_predict_api solo trae y guarda el payload crudo: entities.normalized
+    # queda vacío y predict_raw sin entities_normalized hasta que el nodo classify
+    # corra sus pasos (ver graph/nodes/classify.py).
     assert result.series.entities.normalized == {}
     assert "entities_normalized" not in result.predict_raw["interpretation"]
 
-    normalized = normalize_classification(result)
+    # La NORMALIZACIÓN por sí sola no inventa la frecuencia: el usuario no la dijo, y
+    # eso es una regla de negocio, no una traducción. Se comprueba sobre la función
+    # pura, porque el intermedio nunca se publica en la clasificación (ver abajo).
+    assert normalize_entities({"indicator": ["imacec"]})["frequency"] == []
 
-    # El default de frecuencia para IMACEC (→ 'm') se aplica al normalizar
-    # (downstream, en el nodo data), no sobre entities.raw.
+    # resolve_entities es ATÓMICA: traduce y aplica las reglas de una. El IMACEC solo
+    # se publica mensualmente (N12), así que la frecuencia sale resuelta.
+    normalized = resolve_entities(result)
+
     assert normalized is result.series.entities.normalized
+    assert result.series.entities.normalized["indicator"] == ["imacec"]
     assert result.series.entities.normalized["frequency"] == ["m"]
     assert result.predict_raw["interpretation"]["entities_normalized"]["indicator"] == ["imacec"]
+
+
+def test_resolve_entities_es_atomico_si_las_reglas_fallan(monkeypatch):
+    """Si las reglas revientan, ``normalized`` queda **vacío** — nunca a medio cocinar.
+
+    Es la propiedad central de ``resolve_entities``, y la razón de que sea una sola
+    llamada. La traducción por sí sola produce una cáscara:
+
+        indicator []   <- "la economia" es generico: no se traduce
+        activity  []   <- ni se intenta: su vocabulario depende del indicador FINAL
+
+    Si esa cáscara se publicara y las reglas fallaran, el nodo data buscaría una
+    serie con ``activity: []`` — **indistinguible** de "el usuario no mencionó
+    ninguna actividad" — y correría con basura sin poder detectarlo. Vacío, en
+    cambio, es un estado que sabe manejar.
+    """
+    import orchestrator.rules.entity_rules as er
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("rules boom")
+
+    monkeypatch.setattr(er, "apply_entity_rules", boom)
+
+    result = ClassificationResult(
+        series=SeriesSignals(
+            entities=EntitySignals(raw={"indicator": ["la economia"], "activity": ["mineria"]})
+        )
+    )
+
+    with pytest.raises(RuntimeError):
+        er.resolve_entities(result)
+
+    # La traducción intermedia NO se publicó en el estado.
+    assert result.series.entities.normalized == {}
 
 
 def test_macro_zero_from_intent_api_is_not_overwritten_by_routing(monkeypatch):
@@ -344,10 +398,10 @@ def test_req_form_point_is_coerced_to_range_when_period_spans_multiple_quarters(
     result = ca._classify_via_predict_api("q")
 
     # Al clasificar se conserva el label crudo de la API; la coerción
-    # point→range corre al normalizar (nodo data).
+    # point→range es una REGLA (necesita el período ya resuelto).
     assert result.series.req_form.label == "point"
 
-    normalize_classification(result)
+    _classify_steps(result)
 
     assert result.series.req_form.label == "range"
     # La coerción conserva la confianza reportada por el modelo.

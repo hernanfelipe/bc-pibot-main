@@ -59,7 +59,7 @@ def test_ingest_node_captures_user_turn_id(monkeypatch):
 
 
 def test_classify_node_populates_state(monkeypatch):
-    """El nodo classify solo trae la clasificación cruda (única fuente de verdad)."""
+    """El nodo classify trae la clasificación y la normaliza en el mismo paso."""
 
     def fake_classify(question):
         return ClassificationResult()
@@ -71,7 +71,49 @@ def test_classify_node_populates_state(monkeypatch):
     result = classify_node(state)
 
     assert isinstance(result["classification"], ClassificationResult)
-    assert set(result.keys()) == {"classification"}
+    assert result["classification_status"] == "ok"
+    assert set(result.keys()) == {"classification", "classification_status"}
+
+
+def test_classify_node_reports_api_error_status(monkeypatch):
+    """classify_question falla → classification=None, status='api_error'."""
+
+    def fake_classify(question):
+        raise RuntimeError("intent-api caída")
+
+    monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
+
+    classify_node = classify_mod.make_classify_node()
+    result = classify_node({"question": "hola"})
+
+    assert result["classification"] is None
+    assert result["classification_status"] == "api_error"
+
+
+def test_classify_node_reports_normalize_error_status(monkeypatch):
+    """classify_question OK pero resolve_entities falla → status='normalize_error'.
+
+    Y —lo que de verdad importa— ``entities.normalized`` queda **vacío**, no a medio
+    cocinar. ``resolve_entities`` es atómica: si revienta, el nodo data ve un dict
+    vacío (detectable) en vez de uno con ``activity: []``, que sería indistinguible
+    de "el usuario no mencionó ninguna actividad".
+    """
+
+    def fake_classify(question):
+        return ClassificationResult()
+
+    def fake_resolve(classification):
+        raise RuntimeError("rules boom")
+
+    monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
+    monkeypatch.setattr(classify_mod, "resolve_entities", fake_resolve)
+
+    classify_node = classify_mod.make_classify_node()
+    result = classify_node({"question": "hola"})
+
+    assert isinstance(result["classification"], ClassificationResult)
+    assert result["classification_status"] == "normalize_error"
+    assert result["classification"].series.entities.normalized == {}
 
 
 def test_router_node_routes_with_tree_scores(monkeypatch):

@@ -1,9 +1,15 @@
 """Dataclasses del resultado de clasificación (contrato tipado del grafo).
 
 El clasificador (``classifier_agent.py``) las construye con las señales
-CRUDAS de /predict; el router consume ``RoutingSignals`` y el nodo data
-consume ``SeriesSignals`` (y llena ``EntitySignals.normalized`` al invocar
-``normalize_classification``).
+CRUDAS de /predict; el nodo classify (``graph/nodes/classify.py``) llena
+``EntitySignals.normalized`` de inmediato al invocar
+``rules.resolve_entities``, antes de que corra el router. El router
+consume ``RoutingSignals``; el nodo data consume ``SeriesSignals`` ya
+normalizada.
+
+Estas dataclasses **no deciden nada**: llevan lo que el modelo predijo, en su
+forma canónica. Lo que se hace con esa predicción (defaults, gates, coerciones)
+son reglas y viven en ``orchestrator/rules``.
 """
 from __future__ import annotations
 
@@ -13,7 +19,13 @@ from typing import Any, Dict, List, Optional
 
 @dataclass(frozen=True)
 class HeadPrediction:
-    """Predicción de un head de clasificación: label + su propia confianza."""
+    """Predicción de un head de clasificación: label + su propia confianza.
+
+    ``label`` llega ya canonizado (``strip().lower()``) porque el dominio compara
+    contra strings en minúscula (``"specific"``, ``"none"``, ``"contribution"``…).
+    ``confidence`` es **trazabilidad**: se guarda y se loguea, pero nadie la lee
+    para decidir — el label predicho se respeta tal cual.
+    """
 
     label: Optional[str] = None
     confidence: Optional[float] = None
@@ -24,16 +36,21 @@ class HeadPrediction:
         if payload is None:
             return cls()
         if not isinstance(payload, dict):
-            return cls(label=str(payload))
-        label = payload.get("label")
+            return cls(label=cls._clean_label(payload))
         confidence = payload.get("confidence")
         # bool es subclase de int: confidence=true pasaría como 1.0
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
             confidence = None
         return cls(
-            label=str(label) if label is not None else None,
+            label=cls._clean_label(payload.get("label")),
             confidence=float(confidence) if confidence is not None else None,
         )
+
+    @staticmethod
+    def _clean_label(label: Any) -> Optional[str]:
+        if label is None:
+            return None
+        return str(label).strip().lower() or None
 
 
 # Cabezas binarias del árbol de ruteo — única fuente de verdad de sus nombres
@@ -126,8 +143,10 @@ class EntitySignals:
     """Entidades NER de la consulta.
 
     ``raw``: slots tal cual los entrega la API (única fuente al clasificar).
-    ``normalized``: vacío al clasificar; lo llena el nodo DATA al invocar
-    ``normalize_classification`` (``orchestrator/graph/nodes/data.py``).
+    ``normalized``: lo llena el nodo classify al invocar
+    ``orchestrator.rules.resolve_entities`` (atómica), justo después de
+    ``classify_question`` — vacío **entero** si esa fase falló; nunca a medio
+    cocinar (ver docstring del nodo).
     """
 
     raw: Dict[str, List[str]] = field(default_factory=dict)
@@ -159,13 +178,14 @@ class SeriesSignals:
 class ClassificationResult:
     """Resultado de la clasificación de una consulta económica.
 
-    Contenedor de las señales CRUDAS de /predict: el clasificador solo trae
-    los datos de la API y los guarda aquí; la normalización de entidades y la
-    coerción de req_form corren después, en el nodo DATA
-    (``orchestrator/graph/nodes/data.py::normalize_classification``).
+    El clasificador (``classifier_agent.py``) trae los datos crudos de la API
+    y los guarda aquí; el nodo classify llama a ``rules.resolve_entities``, que
+    de una sola vez traduce las entidades, aplica las reglas y corrige el head
+    ``req_form`` — antes de que el router corra.
 
     - ``routing``: lo que consume el nodo router (scores del árbol).
-    - ``series``: lo que consume el nodo data (heads + entidades NER crudas).
+    - ``series``: heads + entidades ya normalizadas — lo consumen el nodo
+      data (búsqueda de la serie) y rag (prompt/filtro).
     - ``predict_raw``: payload completo de /predict (trazabilidad,
       instrucciones prevalidadas, telemetría).
     """

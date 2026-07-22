@@ -46,7 +46,6 @@ Constantes a nivel de módulo consumidas por el resto del código (`PREDICT_URL`
 | | `DATA_RESPONSE_TEMPERATURE`, `MAX_TOOL_LOOPS` | 0.0 / 16 | Nodo DATA |
 | Clasificador | `PREDICT_URL` | `http://localhost:8000/predict` | Microservicio intent-api (setfit `routing` + JointBERT NER) |
 | | `PREDICT_TIMEOUT_SECONDS` | 10 | Timeout de clasificación |
-| | `PIBOT_INTENT_CONFIDENCE_THRESHOLD` | 0.65 | Umbral heads activity/region/investment |
 | Router (árbol) | `ROUTER_TAU_MACRO` | 0.5 | Nivel 1: bajo el umbral ⇒ fallback (saludo/off-topic) |
 | | `ROUTER_TAU_SCOPE` | **0.7** | Nivel 2 (gate crítico): bajo el umbral ⇒ fallback caso `econ_out_of_scope` (guardrail) |
 | | `ROUTER_TAU_TYPE` | 0.5 | Nivel 3: piso para data/metodologia/calendario; ninguna ⇒ fallback |

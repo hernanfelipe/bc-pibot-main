@@ -1,10 +1,12 @@
 """Clasificador de consultas económicas contra la intent-api (``PREDICT_URL``).
 
 Responsabilidad única: traer la predicción de la API y guardarla CRUDA en
-``ClassificationResult``. Aquí no se normaliza nada — la normalización de
-entidades y la coerción de ``req_form`` viven en el nodo DATA
-(``orchestrator/graph/nodes/data.py::normalize_classification``), el único
-consumidor que necesita valores canónicos.
+``ClassificationResult``. Aquí no se normaliza nada — es el nodo classify
+(``orchestrator/graph/nodes/classify.py``) quien, justo después de llamar a
+``classify_question``, corre ``orchestrator.rules.resolve_entities``: una sola
+llamada **atómica** que traduce las entidades (vía el normalizer) y aplica las
+reglas, publicando solo el resultado final. Mantener esta función pura (sin
+normalizar) permite testear el parseo del payload de forma aislada.
 """
 from __future__ import annotations
 
@@ -65,11 +67,6 @@ def _coerce_entities_payload(entities_payload: Any) -> Dict[str, List[str]]:
 
 def _classify_via_predict_api(question: str) -> ClassificationResult:
     """Trae la predicción de ``PREDICT_URL`` (intent-api) y la guarda tal cual.
-
-    Solo hace fetch + parseo estructural del payload a los dataclasses: heads,
-    scores de ruteo y entidades NER crudas. NO normaliza — la normalización
-    corre recién en el nodo DATA vía ``normalize_classification`` (las rutas
-    rag/fallback nunca la necesitan).
     """
     predict_payload = {"text": question}
     predict_result = post_json(PREDICT_URL, predict_payload, timeout=PREDICT_TIMEOUT_SECONDS)

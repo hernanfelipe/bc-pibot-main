@@ -4,7 +4,8 @@
 Verifica que los siguientes módulos existan y cumplan el contrato esperado
 antes de promover el código a otra rama / repositorio:
 
-  1. orchestrator.rules           → API consolidada (predicates + reglas).
+  1. orchestrator.rules           → API pública (entradas de los dos
+                                    pipelines + clases de reglas).
   2. orchestrator.data.response   → SYSTEM_PROMPT + builders críticos
                                     (incluye apertura literal de
                                     CONTRIBUCIÓN GRUPAL).
@@ -20,7 +21,6 @@ import argparse
 import importlib
 import inspect
 import json
-import re
 import sys
 from dataclasses import dataclass, field
 from typing import List
@@ -31,31 +31,30 @@ from typing import List
 # ---------------------------------------------------------------------------
 
 POST_CLASSIFIER_SYMBOLS = [
+    # API pública de orchestrator.rules
     "ResolvedEntities",
     "apply_business_rules",
-    "_is_calendar_intent",
-    "_is_value_desestacionalizado",
-    "_is_greeting",
-    "_is_out_of_scope",
-    "_is_empty_cls",
-    "_CALENDAR_INTENT_RE",
-    "_VALUE_DESEST_RE",
-    "_GREETING_RE",
-    "_OUT_OF_SCOPE_ALLOWLIST_RE",
-    "_SHARE_INTENT_RE",
-    "_YOY_KEYWORDS_RE",
-    "_VAR_MENSUAL_RE",
-    "_VAR_TRIMESTRAL_RE",
-    "_rule_detect_share_intent",
-    "_rule_natural_freq_variation_is_prev_period",
-    "_rule_seasonality_sa_implies_prev_period",
-    "_rule_contribution_investment_force_general",
-    "_rule_contribution_demanda_interna",
-    "_rule_imacec_force_monthly",
-    "_rule_imacec_default_activity",
-    "_rule_assign_price",
-    "_rule_pib_hist_flag",
-    "_rule_redirect_pib_monthly_to_quarterly",
+    "resolve_entities",
+    "apply_entity_rules",
+    "coerce_req_form_from_period_and_frequency",
+    "HeadContext",
+    # Clases de reglas del pipeline de datos
+    "Rule01_ContribucionGrupal",
+    "Rule02_VariacionesDesest",
+    "Rule03_ValidacionPeriodoIMACEC",
+    "Rule04_CrecimientoPIB",
+    "Rule07_ContribucionIndividual",
+    "Rule09_NivelesNominales",
+    "Rule10_Participaciones",
+    "Rule12_PibRegional",
+    "Rule13_Historicos",
+    "Rule14_PibRegionalDefaultYoY",
+    "Rule15_CrecimientoChileToPIB",
+    "Rule16_PibLargoPlazoAnual",
+    "Rule17_PibRegionalRanking",
+    "Rule18_PibActivityDefaultYoY",
+    "Rule19_PerCapitaCuadro",
+    "Rule20_AhorroExternoCuadro",
 ]
 
 RESPONSE_SYMBOLS = [
@@ -109,11 +108,6 @@ def _check_symbols(mod, symbols: List[str]) -> List[str]:
     return [s for s in symbols if not hasattr(mod, s)]
 
 
-def _check_regex_compilable(mod, attr: str) -> bool:
-    obj = getattr(mod, attr, None)
-    return isinstance(obj, re.Pattern)
-
-
 def _check_post_classifier() -> ModuleResult:
     res = ModuleResult(name="orchestrator.rules")
     try:
@@ -124,20 +118,6 @@ def _check_post_classifier() -> ModuleResult:
         return res
 
     res.missing_symbols = _check_symbols(mod, POST_CLASSIFIER_SYMBOLS)
-
-    # Regex compilados
-    for rx in (
-        "_CALENDAR_INTENT_RE",
-        "_VALUE_DESEST_RE",
-        "_GREETING_RE",
-        "_OUT_OF_SCOPE_ALLOWLIST_RE",
-        "_SHARE_INTENT_RE",
-        "_YOY_KEYWORDS_RE",
-        "_VAR_MENSUAL_RE",
-        "_VAR_TRIMESTRAL_RE",
-    ):
-        if hasattr(mod, rx) and not _check_regex_compilable(mod, rx):
-            res.missing_anchors.append(f"{rx}: no es re.Pattern compilado")
 
     res.ok = not res.missing_symbols and not res.missing_anchors
     return res

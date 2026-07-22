@@ -31,14 +31,16 @@ from pathlib import Path
 import pytest
 
 from orchestrator.normalizer.normalizer import normalize_entities
+from orchestrator.rules.entity_rules import HeadContext, apply_entity_rules
 from orchestrator.data.catalog_data_search import search_output_payloads
+from tests._env import data_store_dir
 from orchestrator.data._export import _build_filtered_source_url
 
 
-_DATA_STORE_DIR = (
-    Path(__file__).resolve().parent.parent
-    / "orchestrator" / "memory" / "data_store"
-)
+def _resolve(entities, ctx=None):
+    """Normaliza + aplica las reglas — los dos pasos que hace el nodo classify."""
+    return apply_entity_rules(entities, normalize_entities(entities), ctx or HeadContext())
+
 
 # Código de región embebido en el idSerie (F035.PPCP...<código>.0.A), declarativo
 # en el catálogo/data_store. Se usa solo para aserciones del test.
@@ -58,7 +60,7 @@ def _first(values):
 
 def _resolve_indicator(entities, calc_mode="original"):
     """Devuelve (indicator, region) resueltos por el normalizador de /predict."""
-    norm = normalize_entities(entities, calc_mode=calc_mode, req_form="latest")
+    norm = _resolve(entities, HeadContext(calc_mode=calc_mode, req_form="latest"))
     return _first(norm.get("indicator")), _first(norm.get("region"))
 
 
@@ -72,9 +74,9 @@ def _route(entities, *, region_cls, activity_cls, calc_mode="original"):
         _build_search_kwargs,
         _filter_series_by_entities,
     )
-    from orchestrator.rules import ResolvedEntities
+    from orchestrator.rules import ResolvedEntities, Rule19_PerCapitaCuadro
 
-    norm = normalize_entities(entities, calc_mode=calc_mode, req_form="latest")
+    norm = _resolve(entities, HeadContext(calc_mode=calc_mode, req_form="latest"))
     ent = ResolvedEntities(
         indicator_ent=_first(norm.get("indicator")),
         seasonality_ent=_first(norm.get("seasonality")),
@@ -87,8 +89,15 @@ def _route(entities, *, region_cls, activity_cls, calc_mode="original"):
         req_form_cls="latest",
         question="",
     )
+    # El override has_activity=0 para per cápita ya no vive inline en
+    # _build_search_kwargs: lo fija Rule19 (rules/catalog_overrides.py) dentro
+    # del pipeline. Este harness no corre apply_business_rules completo (con
+    # question="" otras reglas agregarían price/hist a los kwargs y el test
+    # dejaría de aislar el ruteo por cuadro), así que aplica solo la regla
+    # migrada, que es la que participa de esta resolución.
+    Rule19_PerCapitaCuadro.force_no_activity(ent)
     kwargs = _build_search_kwargs(ent)
-    matches = search_output_payloads(str(_DATA_STORE_DIR), **kwargs)
+    matches = search_output_payloads(data_store_dir(), **kwargs)
     if not matches:
         return {"cuadro_name": None, "target_series_id": None, "n_series": 0, "ent": ent}
 
@@ -333,9 +342,9 @@ def test_messy_span_in_indicator_slot_resets_frequency_to_annual():
     fija frequency='q' ANTES de que se detecte la señal per cápita; una vez
     promovido a pib_per_capita, la frecuencia debe resetearse a 'a' (los
     cuadros per cápita son solo anuales), o el ruteo no encuentra el cuadro."""
-    norm = normalize_entities(
+    norm = _resolve(
         {"indicator": ["cual es el pib per capita de atacama"], "activity": [], "region": ["atacama"]},
-        calc_mode="original", req_form="latest",
+        HeadContext(calc_mode="original", req_form="latest"),
     )
     assert _first(norm.get("indicator")) == "pib_per_capita"
     assert _first(norm.get("frequency")) == "a", (

@@ -1,13 +1,14 @@
 """Classification node for the PIBot LangGraph.
 
-Responsabilidad única: traer la predicción desde la API (``PREDICT_URL`` vía
-``classify_question``) y guardar el payload crudo en ``ClassificationResult``
-(estado ``classification``).
+Nodo de orquestación pura: no define lógica propia, solo invoca dos pasos y mapea
+el resultado a ``state["classification"]`` + ``state["classification_status"]``.
 
-Este nodo NO normaliza entidades ni coerciona ``req_form``: eso corre recién
-en el nodo data (``normalize_classification``), que es el único consumidor
-que necesita valores canónicos. Las rutas rag/fallback trabajan con las
-señales crudas.
+    1. ``classifier.classify_question``   → trae la predicción de la intent-api y
+       la guarda **cruda** en el ``ClassificationResult``.
+    2. ``rules.resolve_entities``         → deja las entidades **listas**: traduce
+       lo que el usuario dijo (vía ``orchestrator/normalizer``) y decide lo que no
+       dijo (reglas N1–N14). Es **atómico**: adentro corre los dos pasos, pero el
+       intermedio a medio cocinar nunca se publica.
 """
 
 from __future__ import annotations
@@ -15,33 +16,36 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-from orchestrator.classifier.classifier_agent import classify_question
+from orchestrator.classifier import classify_question
+from orchestrator.rules import resolve_entities
 from ..state import AgentState
 
 logger = logging.getLogger(__name__)
 
 
 def make_classify_node():
-    """Fábrica del nodo CLASSIFY.
-
-    Clasifica la consulta contra ``PREDICT_URL`` (vía ``classify_question``)
-    y guarda el resultado crudo en el estado. ``classification`` es la única
-    fuente de verdad de las señales del modelo: los scores de ruteo los lee
-    el router y los heads finos + NER los lee el nodo data. Sin normalización
-    aquí: las entidades quedan crudas hasta el nodo data. Toda falla degrada
-    a ``None`` para no tumbar el grafo. El historial conversacional no
-    participa en la clasificación.
-    """
+    """Fábrica del nodo CLASSIFY. Ver docstring del módulo."""
 
     # Retorna un update parcial del estado (patrón LangGraph), no el AgentState completo.
     def classify_node(state: AgentState) -> Dict[str, Any]:
         question = state.get("question", "")
         try:
-            classification = classify_question(question)
+            classification = classify_question(question)  # 1. predicción cruda
         except Exception:
             logger.exception("[GRAPH] classify_question failed")
-            classification = None
-        return {"classification": classification}
+            return {"classification": None, "classification_status": "api_error"}
+
+        try:
+            resolve_entities(classification)  # 2. traduce + aplica reglas (atómico)
+            status = "ok"
+        except Exception:
+            # `entities.normalized` queda vacío
+            logger.exception(
+                "[GRAPH] resolve_entities failed; continuing with the raw classification"
+            )
+            status = "normalize_error"
+
+        return {"classification": classification, "classification_status": status}
 
     return classify_node
 

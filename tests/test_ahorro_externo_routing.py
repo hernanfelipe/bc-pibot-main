@@ -32,19 +32,22 @@ from pathlib import Path
 import pytest
 
 from orchestrator.normalizer.normalizer import normalize_entities
+from orchestrator.rules.entity_rules import HeadContext, apply_entity_rules
 from orchestrator.graph.nodes.data import _build_search_kwargs, _filter_series_by_entities
 from orchestrator.data.catalog_data_search import search_output_payloads
+from tests._env import data_store_dir
 from orchestrator.data._instructions import _is_level_only_query
 from orchestrator.data._prefetch import _build_level_prefetch_messages
 from orchestrator.data._export import _build_filtered_source_url
 
+
+def _resolve(entities, ctx=None):
+    """Normaliza + aplica las reglas — los dos pasos que hace el nodo classify."""
+    return apply_entity_rules(entities, normalize_entities(entities), ctx or HeadContext())
+
 # rules.post_classifier importado perezosamente dentro de _resolve para evitar
 # el coste de import cuando solo se ejercita el normalizador.
 
-_DATA_STORE_DIR = (
-    Path(__file__).resolve().parent.parent
-    / "orchestrator" / "memory" / "data_store"
-)
 
 
 def _first(values):
@@ -54,7 +57,7 @@ def _first(values):
 
 
 def _resolve_indicator(entities, calc_mode="original", req_form="point"):
-    norm = normalize_entities(entities, calc_mode=calc_mode, req_form=req_form)
+    norm = _resolve(entities, HeadContext(calc_mode=calc_mode, req_form=req_form))
     return _first(norm.get("indicator")), _first(norm.get("investment"))
 
 
@@ -68,7 +71,7 @@ def _route(entities, *, question="", investment_cls="specific", calc_mode="origi
     """
     from orchestrator.rules import ResolvedEntities, apply_business_rules
 
-    norm = normalize_entities(entities, calc_mode=calc_mode, req_form=req_form)
+    norm = _resolve(entities, HeadContext(calc_mode=calc_mode, req_form=req_form))
     ent = ResolvedEntities(
         indicator_ent=_first(norm.get("indicator")),
         seasonality_ent=_first(norm.get("seasonality")),
@@ -84,7 +87,7 @@ def _route(entities, *, question="", investment_cls="specific", calc_mode="origi
     )
     apply_business_rules(ent)
     kwargs = _build_search_kwargs(ent)
-    matches = search_output_payloads(str(_DATA_STORE_DIR), **kwargs)
+    matches = search_output_payloads(data_store_dir(), **kwargs)
     out = {
         "indicator_ent": ent.indicator_ent,
         "search_kwargs": kwargs,

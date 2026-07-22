@@ -76,9 +76,12 @@ del usuario en memoria (`on_user_turn` → `user_turn_id`), carga la ventana de 
   como cabezas tipadas `BinaryHeadPrediction` en `classification.routing` (el router
   consume la propiedad derivada `routing.scores`). Es el único insumo de ruteo.
 - `interpretation` — el JointBERT de NER/intents finos (`calc_mode`, `activity`, `region`,
-  `investment`, `req_form` + slots). Se guarda **crudo** en `ClassificationResult`;
-  la normalización (`normalize_classification` → `normalize_entities`) corre recién
-  en el nodo DATA, al que parametriza. **No rutea.**
+  `investment`, `req_form` + slots). El fetch lo guarda **crudo**, y acto seguido el mismo nodo
+  corre dos pasos separados, cada uno desde su paquete raíz:
+  `orchestrator.rules.resolve_entities` — **una sola llamada atómica**: adentro traduce los
+  spans (vía `orchestrator/normalizer`) y decide los defaults (`entity_rules`), pero el
+  intermedio a medio cocinar nunca se publica. Sale resuelto **antes** del router — que lo necesita para el override
+  "primer dato". **No rutea.**
 
 Si la respuesta no trae cabezas de ruteo, el router lo detecta y rutea a fallback (default seguro).
 
@@ -142,13 +145,13 @@ checkpoints sin información nueva. Tests table-driven en `tests/test_tree_route
 
 ### `data` (`nodes/data.py`)
 
-Consulta de cifras. Primero **normaliza la clasificación cruda** (`normalize_classification`:
-`normalize_entities` + coerción point→range de `req_form`) — la normalización vive aquí, no en
-`classify`. Luego construye `ResolvedEntities` desde los heads de `interpretation` (umbral
-de confianza 0.65 en activity/region/investment) + entidades normalizadas, aplica las **reglas
-de negocio** CAT01–CAT18 (`orchestrator/rules/apply_business_rules`), selecciona el cuadro del
-`data_store` y responde con un loop de function calling (streaming) — tablas, markers de
-CSV/gráfico y footer con fuente BDE. Detalle en [`../data/README.md`](../data/README.md).
+Consulta de cifras. **Ya no normaliza**: la clasificación llega con las entidades canónicas
+desde `classify`. Construye `ResolvedEntities` leyendo el `label` de los heads
+(se respeta tal cual: la confianza no se consulta) + las entidades normalizadas,
+aplica las **reglas de negocio**
+CAT01–CAT18 (`orchestrator/rules/apply_business_rules`), selecciona el cuadro del `data_store`
+y responde con un loop de function calling (streaming) — tablas, markers de CSV/gráfico y footer
+con fuente BDE. Detalle en [`../data/README.md`](../data/README.md).
 
 ### `rag` (`nodes/rag.py` + `llm/llm_adapter.py`)
 
