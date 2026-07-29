@@ -1,0 +1,265 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999982118606567,
+      "scope": 0.9999998807907104,
+      "data": 0.9793221354484558,
+      "metodologia": 0.0008577108383178711,
+      "calendario": 2.384185791015625e-07
+    }
+  },
+  "state": {
+    "question": "cuales son los valores del pib regional por actividad economica trimestral de la region metropolitana",
+    "session_id": "snapshot-0031",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999982118606567,
+          "label": 1,
+          "confidence": 0.9999982118606567
+        },
+        "scope": {
+          "p_true": 0.9999998807907104,
+          "label": 1,
+          "confidence": 0.9999998807907104
+        },
+        "data": {
+          "p_true": 0.9793221354484558,
+          "label": 1,
+          "confidence": 0.9793221354484558
+        },
+        "metodologia": {
+          "p_true": 0.0008577108383178711,
+          "label": 0,
+          "confidence": 0.9991422891616821
+        },
+        "calendario": {
+          "p_true": 2.384185791015625e-07,
+          "label": 0,
+          "confidence": 0.9999997615814209
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999982118606567
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9793221354484558
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9991422891616821
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999997615814209
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.997581
+        },
+        "activity": {
+          "label": "general",
+          "confidence": 0.999904
+        },
+        "region": {
+          "label": "specific",
+          "confidence": 0.990582
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.999904
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.998158
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib regional"
+            ],
+            "frequency": [
+              "trimestral"
+            ],
+            "region": [
+              "metropolitana"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "metropolitana"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cuales son los valores del pib regional por actividad economica trimestral de la region metropolitana",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999982118606567
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9793221354484558
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9991422891616821
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999997615814209
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cuales",
+            "son",
+            "los",
+            "valores",
+            "del",
+            "pib",
+            "regional",
+            "por",
+            "actividad",
+            "economica",
+            "trimestral",
+            "de",
+            "la",
+            "region",
+            "metropolitana"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.997581
+            },
+            "activity": {
+              "label": "general",
+              "confidence": 0.999904
+            },
+            "region": {
+              "label": "specific",
+              "confidence": 0.990582
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.999904
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.998158
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "I-indicator",
+            "O",
+            "O",
+            "O",
+            "B-frequency",
+            "O",
+            "O",
+            "O",
+            "B-region"
+          ],
+          "entities": {
+            "indicator": [
+              "pib regional"
+            ],
+            "frequency": [
+              "trimestral"
+            ],
+            "region": [
+              "metropolitana"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "metropolitana"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N1",
+              "name": "infer_indicator",
+              "trace": "sin indicador explícito (span='pib regional', frequency=q) -> indicator=pib"
+            },
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "generic_indicator_with_region_or_investment",
+              "trace": "indicador genérico + contexto regional/inversión -> indicator=pib, frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

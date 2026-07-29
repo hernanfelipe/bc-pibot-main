@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999969005584717,
+      "scope": 0.9999998807907104,
+      "data": 0.9970773458480835,
+      "metodologia": 0.00013303756713867188,
+      "calendario": 4.76837158203125e-07
+    }
+  },
+  "state": {
+    "question": "cual es el pib de la región de magallanes",
+    "session_id": "snapshot-0021",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999969005584717,
+          "label": 1,
+          "confidence": 0.9999969005584717
+        },
+        "scope": {
+          "p_true": 0.9999998807907104,
+          "label": 1,
+          "confidence": 0.9999998807907104
+        },
+        "data": {
+          "p_true": 0.9970773458480835,
+          "label": 1,
+          "confidence": 0.9970773458480835
+        },
+        "metodologia": {
+          "p_true": 0.00013303756713867188,
+          "label": 0,
+          "confidence": 0.9998669624328613
+        },
+        "calendario": {
+          "p_true": 4.76837158203125e-07,
+          "label": 0,
+          "confidence": 0.9999995231628418
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999969005584717
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9970773458480835
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9998669624328613
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999995231628418
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.998216
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.999387
+        },
+        "region": {
+          "label": "specific",
+          "confidence": 0.999726
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.99905
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999034
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "magallanes"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "magallanes"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cual es el pib de la región de magallanes",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999969005584717
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9970773458480835
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9998669624328613
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999995231628418
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cual",
+            "es",
+            "el",
+            "pib",
+            "de",
+            "la",
+            "región",
+            "de",
+            "magallanes"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.998216
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.999387
+            },
+            "region": {
+              "label": "specific",
+              "confidence": 0.999726
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.99905
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999034
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-region"
+          ],
+          "entities": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "magallanes"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "magallanes"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

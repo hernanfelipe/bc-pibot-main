@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999978542327881,
+      "scope": 0.9999998807907104,
+      "data": 0.9942570328712463,
+      "metodologia": 0.0003159046173095703,
+      "calendario": 8.344650268554688e-07
+    }
+  },
+  "state": {
+    "question": "cual es el pib de la región de los lagos",
+    "session_id": "snapshot-0019",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999978542327881,
+          "label": 1,
+          "confidence": 0.9999978542327881
+        },
+        "scope": {
+          "p_true": 0.9999998807907104,
+          "label": 1,
+          "confidence": 0.9999998807907104
+        },
+        "data": {
+          "p_true": 0.9942570328712463,
+          "label": 1,
+          "confidence": 0.9942570328712463
+        },
+        "metodologia": {
+          "p_true": 0.0003159046173095703,
+          "label": 0,
+          "confidence": 0.9996840953826904
+        },
+        "calendario": {
+          "p_true": 8.344650268554688e-07,
+          "label": 0,
+          "confidence": 0.9999991655349731
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999978542327881
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9942570328712463
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9996840953826904
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999991655349731
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.998246
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.99969
+        },
+        "region": {
+          "label": "specific",
+          "confidence": 0.999455
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.998653
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999336
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "los lagos"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "los_lagos"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cual es el pib de la región de los lagos",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999978542327881
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9942570328712463
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9996840953826904
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999991655349731
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cual",
+            "es",
+            "el",
+            "pib",
+            "de",
+            "la",
+            "región",
+            "de",
+            "los",
+            "lagos"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.998246
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.99969
+            },
+            "region": {
+              "label": "specific",
+              "confidence": 0.999455
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.998653
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999336
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-region",
+            "I-region"
+          ],
+          "entities": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "los lagos"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "los_lagos"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

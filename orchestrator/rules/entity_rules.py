@@ -19,10 +19,6 @@ invocar**: corre los dos pasos de arriba de forma **atómica** sobre un
 se publica; en ``entities.normalized`` solo se escribe el resultado final. Si las
 reglas fallan, queda **vacío** (detectable) en vez de a medio cocinar (indetectable).
 
-Es además el único punto del módulo que toca el clasificador: lee el ``label`` de
-los ``HeadPrediction`` y los convierte en el ``HeadContext`` de strings que
-consume ``apply_entity_rules``.
-
 El normalizer traduce *valores* (``"santiago"`` → ``metropolitana``) y devuelve
 ``[]`` cuando no hay señal. Este módulo responde las preguntas que esa capa no
 puede: si el usuario no mencionó estacionalidad, ¿cuál corresponde?; si dijo "la
@@ -30,40 +26,42 @@ economía", ¿PIB o IMACEC?; si no dio frecuencia, ¿cuál se asume?; ¿a qué r
 de fechas equivale "el último trimestre"?
 
 Sigue llamando al normalizer para dos entidades, y es inherente al dominio:
-``activity`` se re-traduce con el indicador **final** (el vocabulario cambia
+``activity`` se traduce con el indicador **final** (el vocabulario cambia
 entre IMACEC / PIB nacional / PIB regional) y ``period`` se resuelve con la
 frecuencia **final** — y ambos pueden ser inferidos acá. Las reglas **usan** el
 normalizer como librería; la dependencia va en un solo sentido.
 
+El pipeline interno de ``apply_entity_rules`` es una cascada con un orden fijo
+por dependencia de datos (cada paso consume el resultado FINAL del anterior):
+
+    1. ``_single_values``       — lo dicho + defaults de valor único (N1, N2, N6, N7)
+    2. multi-valor              — entidades con varios spans (``_resolve_spans``)
+    3. cascada indicator/frequency (N9, N10)
+    4. seasonality final        — N8 (PIB regional → nsa), con el indicador final
+    5. activity final           — N3, contra el vocabulario del indicador final
+    6. promociones de indicador — N5 (per cápita) y N11 (ahorro externo)
+    7. ajuste final de frequency — N12
+    8. period                   — con la frecuencia final
+
 Segundo pipeline del paquete, **independiente** de ``apply_business_rules``
-(``pipeline.py``):
+(``pipeline.py``): este corre en el nodo **classify** sobre ``Dict[str, List[str]]``
+y traza ``Nx``; aquel corre en el nodo **data** sobre ``ResolvedEntities`` y traza
+``CATxx``. Corre en classify —y no en data— por una restricción dura del grafo:
+el **router** lee ``entities.normalized["indicator"]`` y **rag** lee las entidades
+para el prompt, ambos **antes** de que el nodo data exista.
 
-| | ``apply_entity_rules`` (este módulo) | ``apply_business_rules`` (``pipeline.py``) |
-|---|---|---|
-| Corre en | nodo **classify** | nodo **data** |
-| Opera sobre | ``Dict[str, List[str]]`` | ``ResolvedEntities`` |
-| Traza | — | ``_trace`` / ``CATxx`` |
-
-Corre en classify —y no en data, junto al resto de las reglas— por una
-restricción dura del grafo: el **router** lee ``entities.normalized["indicator"]``
-(override "primer dato") y **rag** lee las entidades para el prompt, ambos
-**antes** de que el nodo data exista.
-
-⚠️ Varias de estas reglas se **solapan** con el pipeline de datos (N2↔Rule02,
-N9/N12↔Rule03/04/16, N6↔Rule09), pero el reparto es mayormente complementario:
-esta capa decide **lo que el usuario no dijo** (defaults ante ausencia de span),
-la de datos corrige **lo que dijo pero es imposible o tiene otra política**
-("IMACEC anual" → Rule03 fuerza ``m`` aunque la frecuencia fue explícita). Lo
-duplicado con drift son los patrones léxicos (p. ej. ``_PRICE_NOMINAL_RE`` vs
-``Rule09.NOMINAL_RE``) — consolidarlos es pendiente. Ver ``rules/README.md`` §1.1
-y ``docs/REGLAS_FUERA_DE_RULES.md``.
+⚠️ Varias de estas reglas se **solapan** con el pipeline de datos (N2↔CAT02,
+N9/N12↔CAT03/04/16, N6↔CAT09), pero el reparto es complementario: esta capa
+decide **lo que el usuario no dijo** (defaults ante ausencia de span), la de
+datos corrige **lo que dijo pero es imposible o tiene otra política**. Los
+patrones léxicos compartidos viven en ``_lexicon.py`` (única fuente).
+Ver ``rules/README.md`` §1.1 y ``docs/REGLAS_FUERA_DE_RULES.md``.
 """
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
 
 from orchestrator.normalizer._period import (
     infer_frequency_from_period,
@@ -88,6 +86,9 @@ from orchestrator.normalizer.normalizer import (
     split_conjoined,
 )
 
+from ._lexicon import NOMINAL_RE, NO_MINERIA_RE
+from ._shared import norm, ntrace
+
 if TYPE_CHECKING:  # pragma: no cover
     # Solo para la anotación de ``resolve_entities``.
     from orchestrator.classifier.models import ClassificationResult
@@ -98,6 +99,10 @@ _ENTITY_KEYS = (
     "indicator", "seasonality", "frequency", "activity",
     "region", "investment", "price", "period",
 )
+
+# Tipo del colector de traza: la lista donde se registran las reglas que
+# dispararon (ver ``_shared.ntrace``).
+Trace = List[Dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -116,7 +121,7 @@ class HeadContext:
 
     @property
     def req_form_norm(self) -> str:
-        return (self.req_form or "").strip().lower()
+        return norm(self.req_form)
 
 
 def _first(values: Optional[List[str]]) -> Optional[str]:
@@ -124,35 +129,7 @@ def _first(values: Optional[List[str]]) -> Optional[str]:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Traza
-# ═══════════════════════════════════════════════════════════════════════════════
-
-# Tipo del colector: la lista donde se van registrando las reglas que dispararon.
-Trace = List[Dict[str, str]]
-
-
-def _ntrace(trace: Optional[Trace], rule: str, name: str, msg: str) -> None:
-    """Registra una regla de ENTIDAD que **efectivamente cambió algo**.
-
-    Espejo de ``rules/_shared.py::_trace``, que hace lo mismo para las reglas de
-    datos (CAT01–18). Se usa otro prefijo (``[NRULE]`` vs ``[RULE]``) para poder
-    distinguir las dos familias en el log: corren en nodos distintos (classify vs
-    data) y sobre estructuras distintas.
-
-    Con ``trace=None`` solo loguea — es lo que pasa cuando alguien llama
-    ``apply_entity_rules`` directo, sin pedir traza (los tests).
-
-    ⚠️ Trazar **solo cuando la regla cambia el resultado**. Una regla que se evalúa
-    y no dispara no va a la traza: si entrara, el ruido taparía la señal y la traza
-    dejaría de responder "¿por qué salió esto?".
-    """
-    logger.info("[NRULE] %s %s | %s", rule, name, msg)
-    if trace is not None:
-        trace.append({"rule": rule, "name": name, "trace": msg})
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Reglas individuales
+# Reglas puras (helpers reutilizados por los pasos de la cascada)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 # N1 — sin indicador (o genérico: "la economía", "el banco central"), se deriva
@@ -195,9 +172,6 @@ def is_regional_pib(
     return bool(region_value) or region_label in {"specific", "general"}
 
 
-_NO_MINERIA_RE = re.compile(r"\bminer(?:o|a|ia)\b")
-
-
 def _drops_no_mineria(value: str, indicator: Optional[str], calc_mode: Optional[str]) -> bool:
     """N3 — el cuadro de contribuciones del PIB no tiene desglose "no minero":
     descartar la actividad abre el desglose completo."""
@@ -206,7 +180,7 @@ def _drops_no_mineria(value: str, indicator: Optional[str], calc_mode: Optional[
     n = normalize_text(value)
     if "no" not in set(n.split()):
         return False
-    return bool(_NO_MINERIA_RE.search(n))
+    return bool(NO_MINERIA_RE.search(n))
 
 
 def resolve_activity(
@@ -216,7 +190,7 @@ def resolve_activity(
     *,
     regional: bool,
 ) -> Tuple[Optional[str], List[str]]:
-    """Re-traduce la actividad contra el indicador FINAL (normalizer) + la regla N3."""
+    """N3 — traduce la actividad contra el indicador dado + descarte "no minero"."""
     if not value:
         return None, []
     if _drops_no_mineria(value, indicator, calc_mode):
@@ -224,32 +198,30 @@ def resolve_activity(
     return normalize_activity(value, indicator, regional=regional)
 
 
-# N6 — el NER a veces absorbe "nominal(es)" / "precios corrientes" dentro de otra
-# entidad (p. ej. investment="exportaciones nominales"), dejando `price` vacío.
-_PRICE_NOMINAL_RE = re.compile(r"\bnominal(?:es|mente)?\b|\bprecios?\s+corrientes?\b")
-
-
 def infer_price(price: Optional[str], *spans: Optional[str]) -> Optional[str]:
+    """N6 — el NER a veces absorbe "nominal(es)" / "precios corrientes" dentro de
+    otra entidad (p. ej. investment="exportaciones nominales"), dejando ``price``
+    vacío. Se rescata la señal desde los spans crudos."""
     if price is not None:
         return price
     blob = " ".join(s for s in spans if s).lower()
-    return "co" if _PRICE_NOMINAL_RE.search(blob) else None
+    return "co" if NOMINAL_RE.search(blob) else None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Paso base: un valor por entidad, con los defaults aplicados
+# Paso 1 — lo dicho, con los defaults de valor único
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _base_entities(
+def _single_values(
     raw: Dict[str, List[str]],
     normalized: Dict[str, List[str]],
     calc_mode: Optional[str],
     trace: Optional[Trace] = None,
 ) -> Dict[str, Optional[str]]:
-    """Un valor por entidad: la traducción del paso 1 + los defaults.
+    """Un valor por entidad: la traducción del paso previo + los defaults.
 
-    El **orden** importa y no debe alterarse: N7 puede pisar la frecuencia, y la
-    re-traducción de la actividad (N3) consume el indicador ya defaulteado.
+    ``activity`` NO se resuelve acá: su vocabulario depende del indicador FINAL,
+    que recién existe después de la cascada — la resuelve ``_final_activity``.
     """
     ind_raw = _first(raw.get("indicator"))
     act_raw = _first(raw.get("activity"))
@@ -264,24 +236,25 @@ def _base_entities(
     said_indicator = _first(normalized.get("indicator"))
     indicator = infer_indicator(said_indicator, ind_raw, freq)
     if indicator and not said_indicator:
-        _ntrace(trace, "N1", "infer_indicator",
-                f"sin indicador explícito (span={ind_raw or '-'!r}, frequency={freq or '-'}) "
-                f"-> indicator={indicator}")
+        ntrace(trace, "N1", "infer_indicator",
+               f"sin indicador explícito (span={ind_raw or '-'!r}, frequency={freq or '-'}) "
+               f"-> indicator={indicator}")
 
     # N2 — sin span de estacionalidad, el default depende del calc_mode.
+    # (N8 —PIB regional → nsa— corre después de la cascada, con el indicador final.)
     said_seasonality = _first(normalized.get("seasonality"))
     seasonality = said_seasonality or default_seasonality(calc_mode)
     if not said_seasonality:
-        _ntrace(trace, "N2", "default_seasonality",
-                f"sin estacionalidad explícita (calc_mode={calc_mode or '-'}) "
-                f"-> seasonality={seasonality}")
+        ntrace(trace, "N2", "default_seasonality",
+               f"sin estacionalidad explícita (calc_mode={calc_mode or '-'}) "
+               f"-> seasonality={seasonality}")
 
     # N6 — el NER absorbió "nominal"/"precios corrientes" dentro de otra entidad.
     said_price = _first(normalized.get("price"))
     price = infer_price(said_price, inv_raw, act_raw, ind_raw)
     if price and not said_price:
-        _ntrace(trace, "N6", "infer_price",
-                f"señal nominal/corrientes absorbida en otro span -> price={price}")
+        ntrace(trace, "N6", "infer_price",
+               f"señal nominal/corrientes absorbida en otro span -> price={price}")
 
     # N7 — indicador ausente + contexto regional/inversión → PIB (trimestral).
     if not ind_raw and (region is not None or investment is not None):
@@ -289,42 +262,30 @@ def _base_entities(
         indicator = "pib"
         if not freq:
             freq = "q"
-            _ntrace(trace, "N7", "region_or_investment_implies_pib",
-                    f"sin indicador + {ctx} -> indicator=pib, frequency=q")
+            ntrace(trace, "N7", "region_or_investment_implies_pib",
+                   f"sin indicador + {ctx} -> indicator=pib, frequency=q")
         else:
-            _ntrace(trace, "N7", "region_or_investment_implies_pib",
-                    f"sin indicador + {ctx} -> indicator=pib")
+            ntrace(trace, "N7", "region_or_investment_implies_pib",
+                   f"sin indicador + {ctx} -> indicator=pib")
 
-    # N8 — el PIB regional solo existe en serie original.
-    # NO se traza acá: el paso 4 de `apply_entity_rules` la vuelve a aplicar con el
-    # indicador FINAL (la cascada N9 pudo cambiarlo) y esa es la aplicación que manda.
-    regional = is_regional_pib(indicator=indicator, region_value=region)
-    if regional:
+    # N8 (anticipo, sin traza) — el PIB regional solo existe en serie original.
+    # Corre con el indicador PRE-promoción per cápita a propósito: "pib per
+    # cápita de atacama" también hereda nsa. El paso 4 (`_force_regional_nsa`)
+    # la vuelve a aplicar con el indicador final, y esa aplicación es la que traza.
+    if is_regional_pib(indicator, region_value=region):
         seasonality = "nsa"
 
-    # N3 — la actividad se re-traduce contra el indicador ya defaulteado.
-    # NO se traza acá: el paso 4 de `apply_entity_rules` la vuelve a resolver con el
-    # indicador FINAL y pisa este valor. Trazar acá reportaría una decisión que
-    # después se descarta.
-    activity, _ = resolve_activity(act_raw, indicator, calc_mode, regional=regional)
-
-    # N5 — per cápita es un modificador de primera clase del INDICADOR, no una
-    # actividad. Se detecta de forma agnóstica a la región: en contexto regional
-    # el vocabulario de actividades se restringe y ocultaría la señal, así que la
-    # promoción no puede depender de que `activity` haya sobrevivido esa
-    # restricción. Tiene prioridad sobre la región (cuadro nacional vs regional).
-    #
-    # NO se traza acá: la cascada N9 puede pisar este indicador de vuelta a `pib`,
-    # y el paso 4b lo vuelve a promover. Esa segunda promoción es la que manda.
-    if activity == "per_capita" or has_per_capita_signal(act_raw, ind_raw):
+    # N5 (anticipo, sin traza) — la señal per cápita promueve el indicador ANTES
+    # de la cascada, para que ésta no le asigne los defaults de PIB. La promoción
+    # que traza (y fija activity/frequency) es ``_promote_per_capita``, al final.
+    if has_per_capita_signal(act_raw, ind_raw):
         indicator = "pib_per_capita"
-        activity = "per_capita"
 
     return {
         "indicator": indicator,
         "seasonality": seasonality,
         "frequency": freq,
-        "activity": activity,
+        "activity": None,
         "region": region,
         "investment": investment,
         "price": price,
@@ -332,113 +293,71 @@ def _base_entities(
     }
 
 
-def _resolve_multi(
-    key: str,
-    spans: List[str],
-    calc_mode: Optional[str],
-    base: Dict[str, Optional[str]],
+# ═══════════════════════════════════════════════════════════════════════════════
+# Paso 2 — multi-valor (una entidad puede traer varios spans)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _span_resolvers(
+    calc_mode: Optional[str], base: Dict[str, Optional[str]]
+) -> Dict[str, Callable[[str], Optional[str]]]:
+    """Traductor por entidad para spans múltiples (espejo contextual del
+    ``_TRANSLATORS`` del normalizer: mismo dispatch, pero con los defaults y el
+    indicador base ya resueltos)."""
+    regional = is_regional_pib(base.get("indicator"), base.get("region"))
+    return {
+        "indicator": lambda s: infer_indicator(
+            normalize_indicator(s), s, base.get("frequency")),
+        "seasonality": lambda s: normalize_seasonality(s) or default_seasonality(calc_mode),
+        "frequency": normalize_frequency,
+        "activity": lambda s: resolve_activity(
+            s, base.get("indicator"), calc_mode, regional=regional)[0],
+        "region": lambda s: normalize_region(s)[0],
+        "investment": lambda s: normalize_investment(s)[0],
+        "price": normalize_price,
+    }
+
+
+def _resolve_spans(
+    resolver: Callable[[str], Optional[str]], spans: List[str]
 ) -> List[str]:
-    """Resuelve N valores para una misma entidad, deduplica y preserva orden."""
+    """Resuelve N spans de una entidad, deduplica y preserva orden."""
     out: List[str] = []
     for span in spans:
-        if not span:
-            continue
-        value: Optional[str] = None
-        if key == "indicator":
-            value = infer_indicator(normalize_indicator(span), span, base.get("frequency"))
-        elif key == "seasonality":
-            value = normalize_seasonality(span) or default_seasonality(calc_mode)
-        elif key == "frequency":
-            value = normalize_frequency(span)
-        elif key == "activity":
-            value = resolve_activity(
-                span, base.get("indicator"), calc_mode,
-                regional=is_regional_pib(
-                    indicator=base.get("indicator"), region_value=base.get("region"),
-                ),
-            )[0]
-        elif key == "region":
-            value = normalize_region(span)[0]
-        elif key == "investment":
-            value = normalize_investment(span)[0]
-        elif key == "price":
-            value = normalize_price(span)
+        value = resolver(span) if span else None
         if value and value not in out:
             out.append(value)
     return out
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Pipeline principal
+# Paso 3 — cascada indicator / frequency (N9, N10)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def apply_entity_rules(
+def _cascade_indicator_frequency(
+    response: Dict[str, Any],
     raw: Dict[str, List[str]],
-    normalized: Dict[str, List[str]],
-    ctx: Optional[HeadContext] = None,
-    trace: Optional[Trace] = None,
-) -> Dict[str, Union[List[str], None]]:
-    """Entidades normalizadas + contexto de la pregunta → entidades finales.
-
-    Args:
-        raw: spans crudos del NER (los mira N1, N5, N6, N9 y N10, que necesitan
-            el texto original: si el span era genérico, si trae señal per cápita,
-            si absorbió un "nominal", la granularidad del período…).
-        normalized: la traducción del paso 1 (``normalizer.normalize_entities``).
-        ctx: lo que el clasificador sabe de la pregunta (``HeadContext``).
-        trace: colector **opcional**. Si se pasa una lista, se le agrega una entrada
-            por cada regla que efectivamente cambió algo — la respuesta a "¿por qué
-            salió IMACEC y no PIB?". Si es ``None``, las reglas solo se loguean.
-
-    Retorna un diccionario donde cada entidad (excepto ``period``) es una lista y
-    ``period`` es un rango ``[inicio, fin]`` o ``None``. La traza **no** va en ese
-    diccionario: sale por ``trace``, porque el dict es ``entities.normalized`` y
-    medio grafo lo itera por clave.
-    """
-    raw = raw or {}
-    normalized = normalized or {}
-    ctx = ctx or HeadContext()
-    calc_mode = ctx.calc_mode
+    ctx: HeadContext,
+    trace: Optional[Trace],
+) -> None:
+    """Decide indicador y frecuencia cuando el usuario no los dijo (N9 + N10)."""
     req_norm = ctx.req_form_norm
-
-    # ── Paso 1: un valor por entidad, con los defaults ──────────────────────
-    base = _base_entities(raw, normalized, calc_mode, trace)
-
-    # ── Paso 2: multi-valor (una entidad puede traer varios spans) ──────────
-    response: Dict[str, Union[List[str], str, None]] = {}
-    for key in _ENTITY_KEYS:
-        if key == "period":
-            continue
-        spans = split_conjoined(key, raw.get(key) or [], base.get("indicator"))
-        response[key] = (
-            _resolve_multi(key, spans, calc_mode, base)
-            if len(spans) > 1
-            else as_list(base.get(key))
-        )
-
-    # ── Paso 3: cascada indicator / frequency (N9, N10) ─────────────────────
     raw_indicator = _first(raw.get("indicator"))
     raw_frequency = _first(raw.get("frequency"))
-    has_explicit_freq = bool(str(raw_frequency or "").strip())
     ind_is_generic = is_generic_indicator(raw_indicator)
 
     # Contexto regional / inversión: por entidad o por head.
-    region_lbl = (ctx.region_label or "").strip().lower() or None
-    inv_lbl = (ctx.investment_label or "").strip().lower() or None
-    has_region_ctx = (
+    region_lbl = norm(ctx.region_label) or None
+    inv_lbl = norm(ctx.investment_label) or None
+    has_r_or_i = (
         region_lbl not in {None, "none"}
         or bool(response.get("region"))
         or bool(raw.get("region"))
-    )
-    has_inv_ctx = (
-        inv_lbl not in {None, "none"}
+        or inv_lbl not in {None, "none"}
         or bool(response.get("investment"))
         or bool(raw.get("investment"))
     )
-    has_r_or_i = has_region_ctx or has_inv_ctx
 
-    # Cobertura de actividades.
-    period_raw = raw.get("period") or []
+    # Cobertura de actividades: ¿todos los spans pertenecen a un solo desglose?
     split_acts = split_conjoined("activity", raw.get("activity") or [], None)
     imacec_cnt = activity_match_count(split_acts, ACTIVITY_TERMS_IMACEC) if split_acts else 0
     pib_cnt = activity_match_count(split_acts, ACTIVITY_TERMS_PIB) if split_acts else 0
@@ -446,6 +365,7 @@ def apply_entity_rules(
     all_pib = bool(split_acts) and pib_cnt == len(split_acts)
 
     # N10 — inferencia de frequency desde el período (solo si no es explícita).
+    period_raw = raw.get("period") or []
     is_imacec = "imacec" in response.get("indicator", [])
     skip_period_inf = req_norm == "range" and is_imacec and not ind_is_generic
     inferred_freq = (
@@ -454,18 +374,18 @@ def apply_entity_rules(
         else None
     )
     if inferred_freq:
-        _ntrace(trace, "N10", "frequency_from_period",
-                f"granularidad del período {period_raw} -> frequency={inferred_freq} "
-                f"(la consume la cascada N9)")
+        ntrace(trace, "N10", "frequency_from_period",
+               f"granularidad del período {period_raw} -> frequency={inferred_freq} "
+               f"(la consume la cascada N9)")
 
     # N9 — cascada.
     if ind_is_generic and has_r_or_i:
         response["indicator"] = ["pib"]
         if not raw_frequency:
             response["frequency"] = [inferred_freq or "q"]
-        _ntrace(trace, "N9", "generic_indicator_with_region_or_investment",
-                f"indicador genérico + contexto regional/inversión -> indicator=pib, "
-                f"frequency={(response.get('frequency') or ['-'])[0]}")
+        ntrace(trace, "N9", "generic_indicator_with_region_or_investment",
+               f"indicador genérico + contexto regional/inversión -> indicator=pib, "
+               f"frequency={(response.get('frequency') or ['-'])[0]}")
     elif ind_is_generic and not raw_frequency:
         if inferred_freq == "m":
             response["indicator"], response["frequency"] = ["imacec"], ["m"]
@@ -482,131 +402,230 @@ def apply_entity_rules(
         else:
             response["indicator"], response["frequency"] = ["imacec"], ["m"]
             why = "sin ninguna señal -> default del sistema"
-        _ntrace(trace, "N9", "generic_indicator_cascade",
-                f"indicador genérico sin frecuencia: {why} -> "
-                f"indicator={response['indicator'][0]}, frequency={response['frequency'][0]}")
+        ntrace(trace, "N9", "generic_indicator_cascade",
+               f"indicador genérico sin frecuencia: {why} -> "
+               f"indicator={response['indicator'][0]}, frequency={response['frequency'][0]}")
     elif not raw_frequency and "pib" in response.get("indicator", []) and req_norm != "earliest":
         # Para consultas "earliest" no se inyecta la frecuencia por defecto;
-        # Rule13._apply_earliest_defaults fija la frecuencia correcta (anual).
+        # el pipeline de datos (CAT13) fija la frecuencia correcta (anual).
         response["frequency"] = [inferred_freq or "q"]
-        _ntrace(trace, "N9", "pib_default_frequency",
-                f"PIB sin frecuencia explícita -> frequency={response['frequency'][0]}")
+        ntrace(trace, "N9", "pib_default_frequency",
+               f"PIB sin frecuencia explícita -> frequency={response['frequency'][0]}")
     elif not raw_frequency and "imacec" in response.get("indicator", []):
         response["frequency"] = [inferred_freq or "m"]
-        _ntrace(trace, "N9", "imacec_default_frequency",
-                f"IMACEC sin frecuencia explícita -> frequency={response['frequency'][0]}")
+        ntrace(trace, "N9", "imacec_default_frequency",
+               f"IMACEC sin frecuencia explícita -> frequency={response['frequency'][0]}")
     elif not raw_frequency and inferred_freq and not response.get("frequency"):
         response["frequency"] = [inferred_freq]
 
-    # ── Paso 4: re-traducir activity con el indicador FINAL ─────────────────
-    final_ind = (response.get("indicator") or [None])[0]
-    final_reg = (response.get("region") or [None])[0]
-    final_regional = is_regional_pib(final_ind, final_reg, region_lbl)
 
-    # N8 — con el indicador ya final (la cascada N9 pudo haberlo cambiado).
-    #
-    # Se traza SIEMPRE que aplique, aunque el valor ya fuera `nsa`. N8 no es un
-    # default sino una **restricción dura**: el cuadro de PIB regional solo existe
-    # en serie original. Si N2 ya había puesto `nsa` por su cuenta, callarse acá
-    # daría a entender que la estacionalidad la decidió el calc_mode — y no: con
-    # calc_mode=prev_period, N2 diría `sa` y N8 lo pisaría igual.
-    if final_regional:
+# ═══════════════════════════════════════════════════════════════════════════════
+# Pasos 4–7 — con el indicador FINAL
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _force_regional_nsa(
+    response: Dict[str, Any], region_label: Optional[str], trace: Optional[Trace]
+) -> bool:
+    """N8 — el PIB regional solo existe en serie original.
+
+    Se traza SIEMPRE que aplique, aunque el valor ya fuera ``nsa``. N8 no es un
+    default sino una **restricción dura**: si N2 ya había puesto ``nsa`` por su
+    cuenta, callarse acá daría a entender que la estacionalidad la decidió el
+    calc_mode — y no: con calc_mode=prev_period, N2 diría ``sa`` y N8 lo pisaría
+    igual. Retorna si el contexto es PIB regional (lo consume ``_final_activity``).
+    """
+    final_ind = _first(response.get("indicator"))
+    final_reg = _first(response.get("region"))
+    regional = is_regional_pib(final_ind, final_reg, region_label)
+    if regional:
         prev = (response.get("seasonality") or ["-"])[0]
         overrode = f" (era {prev})" if prev != "nsa" else ""
-        _ntrace(trace, "N8", "pib_regional_forces_nsa",
-                f"PIB regional: el cuadro solo existe en serie original, sin importar el "
-                f"calc_mode -> seasonality=nsa{overrode}")
+        ntrace(trace, "N8", "pib_regional_forces_nsa",
+               f"PIB regional: el cuadro solo existe en serie original, sin importar el "
+               f"calc_mode -> seasonality=nsa{overrode}")
         response["seasonality"] = ["nsa"]
+    return regional
 
-    # N3 — acá se decide la actividad FINAL: se re-traduce cada span contra el
-    # vocabulario del indicador final, que la cascada N9 pudo haber cambiado.
-    if raw.get("activity"):
-        act_spans = split_conjoined("activity", raw["activity"], final_ind)
-        acts: List[str] = []
-        for span in act_spans:
-            value, _ = resolve_activity(span, final_ind, calc_mode, regional=final_regional)
-            if value and value not in acts:
-                acts.append(value)
-            elif value is None and _drops_no_mineria(span, final_ind, calc_mode):
-                _ntrace(trace, "N3", "no_mineria_not_in_contribution",
-                        f"'{span}' no tiene desglose en PIB-contribución -> se descarta "
-                        f"(abre el desglose completo)")
-        response["activity"] = acts
 
-    # ── Paso 4b: per cápita → indicador propio (N5) ─────────────────────────
-    # Ver la nota en `_base_entities`: la detección es agnóstica a la región.
-    if (
+def _final_activity(
+    response: Dict[str, Any],
+    raw: Dict[str, List[str]],
+    calc_mode: Optional[str],
+    regional: bool,
+    trace: Optional[Trace],
+) -> None:
+    """N3 — la actividad FINAL: cada span traducido contra el vocabulario del
+    indicador final (la cascada N9 pudo haberlo cambiado)."""
+    if not raw.get("activity"):
+        return
+    final_ind = _first(response.get("indicator"))
+    acts: List[str] = []
+    for span in split_conjoined("activity", raw["activity"], final_ind):
+        value, _ = resolve_activity(span, final_ind, calc_mode, regional=regional)
+        if value and value not in acts:
+            acts.append(value)
+        elif value is None and _drops_no_mineria(span, final_ind, calc_mode):
+            ntrace(trace, "N3", "no_mineria_not_in_contribution",
+                   f"'{span}' no tiene desglose en PIB-contribución -> se descarta "
+                   f"(abre el desglose completo)")
+    response["activity"] = acts
+
+
+def _promote_per_capita(
+    response: Dict[str, Any],
+    raw: Dict[str, List[str]],
+    has_explicit_freq: bool,
+    trace: Optional[Trace],
+) -> None:
+    """N5 — per cápita es un modificador de primera clase del INDICADOR, no una
+    actividad. La detección es agnóstica a la región: en contexto regional el
+    vocabulario de actividades se restringe y ocultaría la señal. Tiene prioridad
+    sobre la región (cuadro nacional vs regional)."""
+    if not (
         "per_capita" in (response.get("activity") or [])
         or has_per_capita_signal(raw.get("activity"), raw.get("indicator"))
     ):
-        was_ind = (response.get("indicator") or ["-"])[0]
-        response["indicator"] = ["pib_per_capita"]
-        if "per_capita" not in (response.get("activity") or []):
-            response["activity"] = ["per_capita"]
-        # Los cuadros de PIB per cápita (nacional y regional) son SOLO anuales.
-        # Si la frecuencia no fue explícita, el paso anterior pudo haber fijado
-        # 'q' asumiendo un PIB regional genérico (antes de saber que era per
-        # cápita); esa suposición ya no aplica una vez promovido el indicador.
-        if not has_explicit_freq:
-            response["frequency"] = ["a"]
-            _ntrace(trace, "N5", "per_capita_promotion",
-                    f"señal per cápita -> indicator=pib_per_capita (era {was_ind}), "
-                    f"activity=per_capita, frequency=a (los cuadros per cápita son solo anuales)")
-        else:
-            _ntrace(trace, "N5", "per_capita_promotion",
-                    f"señal per cápita -> indicator=pib_per_capita (era {was_ind}), "
-                    f"activity=per_capita")
+        return
+    was_ind = (response.get("indicator") or ["-"])[0]
+    response["indicator"] = ["pib_per_capita"]
+    if "per_capita" not in (response.get("activity") or []):
+        response["activity"] = ["per_capita"]
+    # Los cuadros de PIB per cápita (nacional y regional) son SOLO anuales.
+    # Si la frecuencia no fue explícita, la cascada pudo haber fijado 'q'
+    # asumiendo un PIB genérico; esa suposición ya no aplica.
+    if not has_explicit_freq:
+        response["frequency"] = ["a"]
+        ntrace(trace, "N5", "per_capita_promotion",
+               f"señal per cápita -> indicator=pib_per_capita (era {was_ind}), "
+               f"activity=per_capita, frequency=a (los cuadros per cápita son solo anuales)")
+    else:
+        ntrace(trace, "N5", "per_capita_promotion",
+               f"señal per cápita -> indicator=pib_per_capita (era {was_ind}), "
+               f"activity=per_capita")
 
-    # ── Paso 4c: ahorro externo → indicador propio (N11) ────────────────────
-    # El clasificador tagea "ahorro externo" como INVESTMENT (no como indicador),
-    # y los pasos 1/3 lo colapsan a indicator=pib por la regla "hay investment →
-    # PIB", enrutándolo al cuadro de Gasto del PIB (bug: devolvía el PIB nominal).
-    # "ahorro externo" es un indicador propio (cuadro CCNN2018_M3), así que se
-    # promueve de forma declarativa a partir de la entidad investment del NER.
-    #   - "…en términos del PIB": el NER co-emite indicator=pib junto al
-    #     investment; esa co-ocurrencia selecciona la serie de porcentaje del PIB
-    #     (indicador ahorro_externo_pib). Es declarativo (entidad del clasificador),
-    #     no regex sobre el texto.
-    if "ahorro_externo" in (response.get("investment") or []):
-        was_ind = (response.get("indicator") or ["-"])[0]
-        en_terminos_del_pib = (
-            str(raw_indicator or "").strip() != ""
-            and normalize_indicator(raw_indicator) == "pib"
-        )
-        response["indicator"] = ["ahorro_externo_pib" if en_terminos_del_pib else "ahorro_externo"]
-        _ntrace(trace, "N11", "ahorro_externo_promotion",
-                f"investment=ahorro_externo{' + PIB co-mencionado' if en_terminos_del_pib else ''} "
-                f"-> indicator={response['indicator'][0]} (era {was_ind}; es un indicador propio, "
-                f"no un componente del Gasto del PIB)")
 
-    # ── Paso 5: ajuste final de frequency (N12) ─────────────────────────────
-    has_year_only_point = any(is_year_only_ref(r) for r in period_raw if r)
+def _promote_ahorro_externo(
+    response: Dict[str, Any],
+    raw_indicator: Optional[str],
+    trace: Optional[Trace],
+) -> None:
+    """N11 — ahorro externo es un indicador propio (cuadro CCNN2018_M3).
+
+    El clasificador lo tagea como INVESTMENT (no como indicador), y los pasos
+    previos lo colapsan a indicator=pib por la regla "hay investment → PIB",
+    enrutándolo al cuadro de Gasto del PIB (bug: devolvía el PIB nominal). Se
+    promueve de forma declarativa a partir de la entidad investment del NER.
+    Con "…en términos del PIB" el NER co-emite indicator=pib junto al investment;
+    esa co-ocurrencia selecciona la serie de porcentaje del PIB
+    (``ahorro_externo_pib``). Es declarativo (entidad del clasificador), no regex
+    sobre el texto."""
+    if "ahorro_externo" not in (response.get("investment") or []):
+        return
+    was_ind = (response.get("indicator") or ["-"])[0]
+    en_terminos_del_pib = (
+        norm(raw_indicator) != "" and normalize_indicator(raw_indicator) == "pib"
+    )
+    response["indicator"] = ["ahorro_externo_pib" if en_terminos_del_pib else "ahorro_externo"]
+    ntrace(trace, "N11", "ahorro_externo_promotion",
+           f"investment=ahorro_externo{' + PIB co-mencionado' if en_terminos_del_pib else ''} "
+           f"-> indicator={response['indicator'][0]} (era {was_ind}; es un indicador propio, "
+           f"no un componente del Gasto del PIB)")
+
+
+def _final_frequency_adjust(
+    response: Dict[str, Any],
+    req_norm: str,
+    period_raw: List[str],
+    has_explicit_freq: bool,
+    trace: Optional[Trace],
+) -> None:
+    """N12 — ajuste final de frequency por naturaleza del indicador/período."""
     was_freq = (response.get("frequency") or ["-"])[0]
     if "imacec" in response.get("indicator", []) and not has_explicit_freq:
         response["frequency"] = ["m"]
         if was_freq != "m":
-            _ntrace(trace, "N12", "imacec_is_monthly",
-                    f"IMACEC sin frecuencia explícita -> frequency=m (era {was_freq})")
+            ntrace(trace, "N12", "imacec_is_monthly",
+                   f"IMACEC sin frecuencia explícita -> frequency=m (era {was_freq})")
     elif (
         req_norm in {"point", "range", "latest"}
         and "pib" in response.get("indicator", [])
-        and has_year_only_point
+        and any(is_year_only_ref(r) for r in period_raw if r)
         and not has_explicit_freq
     ):
         response["frequency"] = ["a"]
         if was_freq != "a":
-            _ntrace(trace, "N12", "pib_year_only_is_annual",
-                    f"PIB con período de año puntual y sin frecuencia explícita "
-                    f"-> frequency=a (era {was_freq})")
+            ntrace(trace, "N12", "pib_year_only_is_annual",
+                   f"PIB con período de año puntual y sin frecuencia explícita "
+                   f"-> frequency=a (era {was_freq})")
 
-    # ── Paso 6: resolver period con la frecuencia FINAL ─────────────────────
-    eff_freq = (response.get("frequency") or [None])[0]
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Pipeline principal
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def apply_entity_rules(
+    raw: Dict[str, List[str]],
+    normalized: Dict[str, List[str]],
+    ctx: Optional[HeadContext] = None,
+    trace: Optional[Trace] = None,
+) -> Dict[str, Union[List[str], None]]:
+    """Entidades normalizadas + contexto de la pregunta → entidades finales.
+
+    Args:
+        raw: spans crudos del NER (los miran N1, N5, N6, N9 y N10, que necesitan
+            el texto original: si el span era genérico, si trae señal per cápita,
+            si absorbió un "nominal", la granularidad del período…).
+        normalized: la traducción previa (``normalizer.normalize_entities``).
+        ctx: lo que el clasificador sabe de la pregunta (``HeadContext``).
+        trace: colector **opcional**. Si se pasa una lista, se le agrega una entrada
+            por cada regla que efectivamente cambió algo — la respuesta a "¿por qué
+            salió IMACEC y no PIB?". Si es ``None``, las reglas solo se loguean.
+
+    Retorna un diccionario donde cada entidad (excepto ``period``) es una lista y
+    ``period`` es un rango ``[inicio, fin]`` o ``None``. La traza **no** va en ese
+    diccionario: sale por ``trace``, porque el dict es ``entities.normalized`` y
+    medio grafo lo itera por clave.
+    """
+    raw = raw or {}
+    normalized = normalized or {}
+    ctx = ctx or HeadContext()
+    calc_mode = ctx.calc_mode
+    has_explicit_freq = bool(str(_first(raw.get("frequency")) or "").strip())
+
+    # ── Paso 1: lo dicho, con los defaults de valor único ───────────────────
+    base = _single_values(raw, normalized, calc_mode, trace)
+
+    # ── Paso 2: multi-valor ─────────────────────────────────────────────────
+    resolvers = _span_resolvers(calc_mode, base)
+    response: Dict[str, Any] = {}
+    for key in _ENTITY_KEYS:
+        if key == "period":
+            continue
+        spans = split_conjoined(key, raw.get(key) or [], base.get("indicator"))
+        response[key] = (
+            _resolve_spans(resolvers[key], spans)
+            if len(spans) > 1
+            else as_list(base.get(key))
+        )
+
+    # ── Paso 3: cascada indicator / frequency (N9, N10) ─────────────────────
+    _cascade_indicator_frequency(response, raw, ctx, trace)
+
+    # ── Pasos 4–7: con el indicador FINAL ───────────────────────────────────
+    regional = _force_regional_nsa(response, norm(ctx.region_label) or None, trace)  # N8
+    _final_activity(response, raw, calc_mode, regional, trace)                       # N3
+    _promote_per_capita(response, raw, has_explicit_freq, trace)                     # N5
+    _promote_ahorro_externo(response, _first(raw.get("indicator")), trace)           # N11
+    _final_frequency_adjust(                                                         # N12
+        response, ctx.req_form_norm, raw.get("period") or [], has_explicit_freq, trace)
+
+    # ── Paso 8: resolver period con la frecuencia FINAL ─────────────────────
     response["period"] = resolve_period(
-        raw_values=period_raw,
+        raw_values=raw.get("period") or [],
         calc_mode=calc_mode,
         base_normalized=base,
         req_form=ctx.req_form,
-        frequency=eff_freq,
+        frequency=_first(response.get("frequency")),
     )
 
     return response
@@ -634,7 +653,7 @@ def coerce_req_form_from_period_and_frequency(
     ni umbrales de confianza. Quien la aplica al ``ClassificationResult`` es
     ``resolve_entities``, abajo.
     """
-    rf = str(req_form or "").strip().lower()
+    rf = norm(req_form)
     if rf not in {"point", "specific_point"}:
         return req_form
     if not isinstance(normalized_entities, dict):
@@ -650,7 +669,7 @@ def coerce_req_form_from_period_and_frequency(
         return req_form
 
     fv = normalized_entities.get("frequency")
-    fc = str(fv[0] or "").strip().lower() if isinstance(fv, list) and fv else None
+    fc = norm(fv[0]) if isinstance(fv, list) and fv else None
 
     if fc in {"a", "annual", "anual"}:
         same = start.year == end.year
@@ -737,10 +756,10 @@ def resolve_entities(classification: ClassificationResult) -> Dict[str, Any]:
     # N14 — la única regla que corrige un head. Corre con el período ya resuelto.
     coerced_req_form = coerce_req_form_from_period_and_frequency(series.req_form.label, resolved)
     if coerced_req_form != series.req_form.label:
-        _ntrace(trace, "N14", "coerce_req_form",
-                f"el período resuelto {resolved.get('period')} abarca más de un punto para "
-                f"frequency={(resolved.get('frequency') or ['-'])[0]} "
-                f"-> req_form={coerced_req_form} (era {series.req_form.label})")
+        ntrace(trace, "N14", "coerce_req_form",
+               f"el período resuelto {resolved.get('period')} abarca más de un punto para "
+               f"frequency={(resolved.get('frequency') or ['-'])[0]} "
+               f"-> req_form={coerced_req_form} (era {series.req_form.label})")
         series.req_form = replace(series.req_form, label=coerced_req_form)
 
     predict_raw = classification.predict_raw

@@ -1,9 +1,9 @@
 """Contrato del pipeline de reglas de datos (`_RULES_PIPELINE`).
 
 El ORDEN de ejecución es contrato: hay dependencias anotadas entre reglas
-(Rule15 antes de Rule07/09, Rule16 después de Rule04, Rule17 antes de
-Rule14, los overrides de catálogo al final). Este test lo pinnea para que
-un reordenamiento —accidental o a conciencia— exija tocar la lista esperada
+(CAT15 antes de CAT07/09, CAT16 después de CAT04, CAT17 antes de CAT14, los
+overrides de catálogo al final). Este test lo pinnea para que un
+reordenamiento —accidental o a conciencia— exija tocar la lista esperada
 y disparar la pregunta "¿corrí los tests de regresión?".
 
 También cubre el contrato de fallo: una regla que lanza NO aborta el
@@ -18,24 +18,23 @@ from orchestrator.rules import pipeline as rules_pipeline
 
 
 EXPECTED_ORDER = [
-    "Rule10_Participaciones.detect_share_intent",
-    "Rule02_VariacionesDesest.natural_freq_is_prev_period",
-    "Rule02_VariacionesDesest.sa_implies_prev_period",
-    "Rule01_ContribucionGrupal.force_general",
-    "Rule03_ValidacionPeriodoIMACEC.force_monthly",
-    "Rule15_CrecimientoChileToPIB.force_pib_for_crecimiento_anual",
-    "Rule07_ContribucionIndividual.default_activity",
-    "Rule09_NivelesNominales.assign_price",
-    "Rule13_Historicos.apply_floor",
-    "Rule01_ContribucionGrupal.demanda_interna",
-    "Rule04_CrecimientoPIB.redirect_pib_monthly_to_quarterly",
-    "Rule16_PibLargoPlazoAnual.force_annual_frequency",
-    "Rule17_PibRegionalRanking.force_regional_ranking",
-    "Rule14_PibRegionalDefaultYoY.force_yoy",
-    "Rule18_PibActivityDefaultYoY.force_yoy",
-    "Rule12_PibRegional.flag_antartica_standalone",
-    "Rule19_PerCapitaCuadro.force_no_activity",
-    "Rule20_AhorroExternoCuadro.force_own_cuadro",
+    "detect_share_intent",           # CAT10
+    "natural_freq_is_prev_period",   # CAT02
+    "sa_implies_prev_period",        # CAT02
+    "contribution_force_general",    # CAT01
+    "imacec_force_monthly",          # CAT03
+    "disambiguate_growth_to_pib",    # CAT15
+    "imacec_default_activity",       # CAT07
+    "assign_price",                  # CAT09
+    "apply_historical_floor",        # CAT13
+    "contribution_demanda_interna",  # CAT01
+    "pib_monthly_to_quarterly",      # CAT04
+    "pib_annual_horizon",            # CAT16
+    "pib_regional_ranking",          # CAT17
+    "default_yoy",                   # CAT14 (regional + actividad)
+    "antartica_standalone",          # CAT12
+    "per_capita_cuadro",             # CAT19
+    "ahorro_externo_cuadro",         # CAT20
 ]
 
 

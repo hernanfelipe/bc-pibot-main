@@ -1,18 +1,23 @@
-"""Tests para Rule01_ContribucionGrupal — TIPO 01: CONTRIBUCIÓN GRUPAL.
+"""Tests para CAT01 — CONTRIBUCIÓN GRUPAL (rules/activity.py).
 
 Cubre las dos transiciones de la regla:
-  force_general    → activity_cls_resolved='general' cuando el clasificador
-                     marcó investment_cls='specific' pero SIN inversión
-                     normalizada (investment_ent vacío) ni región.
-  demanda_interna  → investment_cls='general' cuando investment_ent es
-                     'demanda_interna' (reabre el ranking por componentes).
+  contribution_force_general    → activity_cls_resolved='general' cuando el
+                     clasificador marcó investment_cls='specific' pero SIN
+                     inversión normalizada (investment_ent vacío) ni región.
+  contribution_demanda_interna  → investment_cls='general' cuando
+                     investment_ent es 'demanda_interna' (reabre el ranking
+                     por componentes).
 
-Regresión: hasta este fix, _matches_force_general comparaba investment_cls
-contra (None, 'none') estando ya fijado a 'specific' (condición imposible),
-por lo que force_general era código muerto y nunca se disparaba.
+Regresión: hasta este fix, el predicado de force_general comparaba
+investment_cls contra (None, 'none') estando ya fijado a 'specific'
+(condición imposible), por lo que force_general era código muerto.
 """
 
-from orchestrator.rules import ResolvedEntities, Rule01_ContribucionGrupal
+from orchestrator.rules import ResolvedEntities
+from orchestrator.rules.activity import (
+    contribution_demanda_interna,
+    contribution_force_general,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +34,7 @@ def test_force_general_specific_sin_inversion_normalizada_ni_region():
         investment_ent=None,
         region_cls=None,
     )
-    Rule01_ContribucionGrupal.force_general(ent)
+    contribution_force_general(ent)
     assert ent.activity_cls_resolved == "general"
 
 
@@ -42,7 +47,7 @@ def test_force_general_no_aplica_con_inversion_normalizada():
         investment_ent="formacion_capital",
         region_cls=None,
     )
-    Rule01_ContribucionGrupal.force_general(ent)
+    contribution_force_general(ent)
     assert ent.activity_cls_resolved is None
 
 
@@ -54,7 +59,7 @@ def test_force_general_no_aplica_con_region_especifica():
         investment_ent=None,
         region_cls="specific",
     )
-    Rule01_ContribucionGrupal.force_general(ent)
+    contribution_force_general(ent)
     assert ent.activity_cls_resolved is None
 
 
@@ -66,7 +71,7 @@ def test_force_general_no_aplica_sin_contribution():
         investment_ent=None,
         region_cls=None,
     )
-    Rule01_ContribucionGrupal.force_general(ent)
+    contribution_force_general(ent)
     assert ent.activity_cls_resolved is None
 
 
@@ -83,7 +88,7 @@ def test_demanda_interna_reabre_ranking_por_componentes():
         investment_cls="specific",
         investment_ent="demanda_interna",
     )
-    Rule01_ContribucionGrupal.demanda_interna(ent)
+    contribution_demanda_interna(ent)
     assert ent.investment_cls == "general"
 
 
@@ -94,5 +99,5 @@ def test_demanda_interna_no_aplica_para_otra_inversion():
         investment_cls="specific",
         investment_ent="formacion_capital",
     )
-    Rule01_ContribucionGrupal.demanda_interna(ent)
+    contribution_demanda_interna(ent)
     assert ent.investment_cls == "specific"

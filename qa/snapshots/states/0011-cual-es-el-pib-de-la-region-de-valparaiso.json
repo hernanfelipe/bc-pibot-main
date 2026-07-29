@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999960660934448,
+      "scope": 0.9999997615814209,
+      "data": 0.9976646900177002,
+      "metodologia": 0.00010716915130615234,
+      "calendario": 3.5762786865234375e-07
+    }
+  },
+  "state": {
+    "question": "cual es el pib de la región de valparaiso",
+    "session_id": "snapshot-0011",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999960660934448,
+          "label": 1,
+          "confidence": 0.9999960660934448
+        },
+        "scope": {
+          "p_true": 0.9999997615814209,
+          "label": 1,
+          "confidence": 0.9999997615814209
+        },
+        "data": {
+          "p_true": 0.9976646900177002,
+          "label": 1,
+          "confidence": 0.9976646900177002
+        },
+        "metodologia": {
+          "p_true": 0.00010716915130615234,
+          "label": 0,
+          "confidence": 0.9998928308486938
+        },
+        "calendario": {
+          "p_true": 3.5762786865234375e-07,
+          "label": 0,
+          "confidence": 0.9999996423721313
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999960660934448
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9976646900177002
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9998928308486938
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999996423721313
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.998066
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.999573
+        },
+        "region": {
+          "label": "specific",
+          "confidence": 0.999689
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.998891
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999253
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "valparaiso"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "valparaiso"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cual es el pib de la región de valparaiso",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999960660934448
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9976646900177002
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9998928308486938
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999996423721313
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cual",
+            "es",
+            "el",
+            "pib",
+            "de",
+            "la",
+            "región",
+            "de",
+            "valparaiso"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.998066
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.999573
+            },
+            "region": {
+              "label": "specific",
+              "confidence": 0.999689
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.998891
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999253
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-region"
+          ],
+          "entities": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "valparaiso"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "valparaiso"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9984473586082458,
+      "scope": 0.9996250867843628,
+      "data": 0.9997193217277527,
+      "metodologia": 6.091594696044922e-05,
+      "calendario": 1.1920928955078125e-07
+    }
+  },
+  "state": {
+    "question": "Cual es el valor del producto interno bruto",
+    "session_id": "snapshot-0003",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9984473586082458,
+          "label": 1,
+          "confidence": 0.9984473586082458
+        },
+        "scope": {
+          "p_true": 0.9996250867843628,
+          "label": 1,
+          "confidence": 0.9996250867843628
+        },
+        "data": {
+          "p_true": 0.9997193217277527,
+          "label": 1,
+          "confidence": 0.9997193217277527
+        },
+        "metodologia": {
+          "p_true": 6.091594696044922e-05,
+          "label": 0,
+          "confidence": 0.9999390840530396
+        },
+        "calendario": {
+          "p_true": 1.1920928955078125e-07,
+          "label": 0,
+          "confidence": 0.9999998807907104
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9984473586082458
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9996250867843628
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9997193217277527
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9999390840530396
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.9994
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.998527
+        },
+        "region": {
+          "label": "none",
+          "confidence": 0.998122
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.986802
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999786
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "producto interno bruto"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "Cual es el valor del producto interno bruto",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9984473586082458
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9996250867843628
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9997193217277527
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9999390840530396
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        },
+        "interpretation": {
+          "words": [
+            "Cual",
+            "es",
+            "el",
+            "valor",
+            "del",
+            "producto",
+            "interno",
+            "bruto"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.9994
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.998527
+            },
+            "region": {
+              "label": "none",
+              "confidence": 0.998122
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.986802
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999786
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "I-indicator",
+            "I-indicator"
+          ],
+          "entities": {
+            "indicator": [
+              "producto interno bruto"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

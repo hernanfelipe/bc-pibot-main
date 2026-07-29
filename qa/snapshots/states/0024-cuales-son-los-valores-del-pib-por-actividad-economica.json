@@ -1,0 +1,227 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999978542327881,
+      "scope": 0.9999995231628418,
+      "data": 0.9988799691200256,
+      "metodologia": 0.00021499395370483398,
+      "calendario": 1.1920928955078125e-07
+    }
+  },
+  "state": {
+    "question": "cuales son los valores del pib por actividad economica",
+    "session_id": "snapshot-0024",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999978542327881,
+          "label": 1,
+          "confidence": 0.9999978542327881
+        },
+        "scope": {
+          "p_true": 0.9999995231628418,
+          "label": 1,
+          "confidence": 0.9999995231628418
+        },
+        "data": {
+          "p_true": 0.9988799691200256,
+          "label": 1,
+          "confidence": 0.9988799691200256
+        },
+        "metodologia": {
+          "p_true": 0.00021499395370483398,
+          "label": 0,
+          "confidence": 0.9997850060462952
+        },
+        "calendario": {
+          "p_true": 1.1920928955078125e-07,
+          "label": 0,
+          "confidence": 0.9999998807907104
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999978542327881
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999995231628418
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9988799691200256
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9997850060462952
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.999362
+        },
+        "activity": {
+          "label": "general",
+          "confidence": 0.999826
+        },
+        "region": {
+          "label": "none",
+          "confidence": 0.841129
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.999183
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.998735
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cuales son los valores del pib por actividad economica",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999978542327881
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999995231628418
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9988799691200256
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9997850060462952
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cuales",
+            "son",
+            "los",
+            "valores",
+            "del",
+            "pib",
+            "por",
+            "actividad",
+            "economica"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.999362
+            },
+            "activity": {
+              "label": "general",
+              "confidence": 0.999826
+            },
+            "region": {
+              "label": "none",
+              "confidence": 0.841129
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.999183
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.998735
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "O",
+            "O",
+            "O"
+          ],
+          "entities": {
+            "indicator": [
+              "pib"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

@@ -40,6 +40,17 @@ Opcionalmente puedes definir input/output:
 "/Users/hernanfernandez/Documents/01 Workspace/Notebooks/pibot/.venv/bin/python" qa_batch.py --input questions.txt --output response.txt
 ```
 
+## `snapshots/` — batería de `AgentState` pre-nodo-DATA
+
+Estados del grafo congelados justo antes del nodo `data`, para desarrollar sobre ese
+nodo sin levantar la intent-api, Postgres ni Redis. Detalle en
+[`snapshots/README.md`](snapshots/README.md).
+
+```bash
+uv run python -m qa.snapshots.replay --all --dry-run   # correr el nodo sin OpenAI
+uv run python -m qa.snapshots.capture --no-memory      # regenerar la batería
+```
+
 ## Solución permanente conflicto Postgres local vs Docker (puerto 5432)
 
 Si `qa.py` falla con `database "pibot" does not exist`, normalmente `Postgres.app` local está tomando `localhost:5432` y Docker quedó expuesto en otro puerto.

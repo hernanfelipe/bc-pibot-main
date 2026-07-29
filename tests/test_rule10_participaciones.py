@@ -1,15 +1,16 @@
-"""Tests para Rule10_Participaciones — TIPO 10: PARTICIPACIONES (share).
+"""Tests para CAT10 — PARTICIPACIONES / share (rules/calc_mode.py).
 
-Cubre los dos paths de _matches:
+Cubre los dos paths de detect_share_intent:
   Path 1 — clasificador ya produce calc_mode_cls='share' (conf alta).
-  Path 2 — fallback léxico: regex INTENT_RE + contexto de inversión.
+  Path 2 — fallback léxico: SHARE_INTENT_RE + contexto de inversión.
 
 Casos basados en los ejemplos del análisis arq/analisis_tipos_consulta_v3.html
 y del log logs/run_detail_20260504.log.
 """
 
 import pytest
-from orchestrator.rules import ResolvedEntities, Rule10_Participaciones
+from orchestrator.rules import ResolvedEntities
+from orchestrator.rules.calc_mode import detect_share_intent
 
 
 # ---------------------------------------------------------------------------
@@ -26,7 +27,7 @@ def test_path1_clasificador_share_inversion_general():
         investment_cls="general",
         indicator_ent=None,
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.calc_mode_cls == "share"
     assert ent.frequency_ent == "a"
     assert ent.price_ent == "co"
@@ -43,7 +44,7 @@ def test_path1_clasificador_share_investment_none_se_fuerza_general():
         investment_cls="none",
         indicator_ent=None,
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.frequency_ent == "a"
     assert ent.price_ent == "co"
     assert ent.investment_cls == "general"
@@ -57,7 +58,7 @@ def test_path1_clasificador_share_indicador_pib_explicito():
         investment_cls="general",
         indicator_ent="pib",
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.frequency_ent == "a"
     assert ent.price_ent == "co"
 
@@ -71,7 +72,7 @@ def test_path1_sin_regex_pero_share_en_clasificador():
         investment_cls="none",
         indicator_ent=None,
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.frequency_ent == "a"
     assert ent.price_ent == "co"
 
@@ -89,7 +90,7 @@ def test_path1_imacec_no_aplica():
         investment_cls="none",
         indicator_ent="imacec",
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.frequency_ent is None
     assert ent.price_ent is None
 
@@ -108,7 +109,7 @@ def test_path2_cuanto_pesa_consumo_pib():
         investment_cls="general",
         indicator_ent="pib",
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.calc_mode_cls == "share"
     assert ent.frequency_ent == "a"
     assert ent.price_ent == "co"
@@ -123,7 +124,7 @@ def test_path2_que_porcentaje_inversion():
         investment_ent="formacion_capital",
         indicator_ent=None,
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.calc_mode_cls == "share"
     assert ent.frequency_ent == "a"
 
@@ -137,7 +138,7 @@ def test_path2_sin_investment_context_no_aplica():
         investment_ent=None,
         indicator_ent="imacec",
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.frequency_ent is None
     assert ent.price_ent is None
 
@@ -150,7 +151,7 @@ def test_path2_indicador_imacec_no_aplica():
         investment_cls="general",
         indicator_ent="imacec",
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.frequency_ent is None
 
 
@@ -167,10 +168,10 @@ def test_idempotencia_doble_llamada():
         investment_cls="general",
         indicator_ent=None,
     )
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     freq_1 = ent.frequency_ent
     price_1 = ent.price_ent
-    Rule10_Participaciones.detect_share_intent(ent)
+    detect_share_intent(ent)
     assert ent.frequency_ent == freq_1
     assert ent.price_ent == price_1
 

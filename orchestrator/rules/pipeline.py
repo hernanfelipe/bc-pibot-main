@@ -7,60 +7,29 @@ pinnea — NO reordenar sin tests de regresión.
 """
 from __future__ import annotations
 
+from . import activity, calc_mode, catalog_overrides, historical, indicator, prices, regional
 from ._shared import ResolvedEntities, _trace, logger
-from .catalog_overrides import Rule19_PerCapitaCuadro, Rule20_AhorroExternoCuadro
-from .contribution import (
-    Rule01_ContribucionGrupal,
-    Rule07_ContribucionIndividual,
-    Rule10_Participaciones,
-)
-from .historical import Rule13_Historicos
-from .imacec import Rule03_ValidacionPeriodoIMACEC
-from .pib_activity import Rule18_PibActivityDefaultYoY
-from .pib_growth import (
-    Rule04_CrecimientoPIB,
-    Rule15_CrecimientoChileToPIB,
-    Rule16_PibLargoPlazoAnual,
-)
-from .pib_regional import (
-    Rule12_PibRegional,
-    Rule14_PibRegionalDefaultYoY,
-    Rule17_PibRegionalRanking,
-)
-from .prices import Rule09_NivelesNominales
-from .seasonality import Rule02_VariacionesDesest
-
-
-# ============================================================================
-# PIPELINE — apply_business_rules
-# ============================================================================
-#
-# Mantiene el ORDEN HISTÓRICO de invocación para preservar el comportamiento
-# observado en producción. NO reordenar sin tests de regresión.
-# ============================================================================
-
 
 _RULES_PIPELINE = [
-    Rule10_Participaciones.detect_share_intent,
-    Rule02_VariacionesDesest.natural_freq_is_prev_period,
-    Rule02_VariacionesDesest.sa_implies_prev_period,
-    Rule01_ContribucionGrupal.force_general,
-    Rule03_ValidacionPeriodoIMACEC.force_monthly,
-    Rule15_CrecimientoChileToPIB.force_pib_for_crecimiento_anual,  # antes de Rule07/09
-    Rule07_ContribucionIndividual.default_activity,
-    Rule09_NivelesNominales.assign_price,
-    Rule13_Historicos.apply_floor,
-    Rule01_ContribucionGrupal.demanda_interna,
-    Rule04_CrecimientoPIB.redirect_pib_monthly_to_quarterly,
-    Rule16_PibLargoPlazoAnual.force_annual_frequency,              # después de Rule04
-    Rule17_PibRegionalRanking.force_regional_ranking,     # antes de Rule14
-    Rule14_PibRegionalDefaultYoY.force_yoy,
-    Rule18_PibActivityDefaultYoY.force_yoy,         # PIB por actividad (no regional)
-    Rule12_PibRegional.flag_antartica_standalone,   # BUG-B2: alias geográfico
+    calc_mode.detect_share_intent,                # CAT10
+    calc_mode.natural_freq_is_prev_period,        # CAT02
+    calc_mode.sa_implies_prev_period,             # CAT02
+    activity.contribution_force_general,          # CAT01
+    indicator.imacec_force_monthly,               # CAT03
+    indicator.disambiguate_growth_to_pib,         # CAT15 — antes de CAT07/09
+    activity.imacec_default_activity,             # CAT07
+    prices.assign_price,                          # CAT09
+    historical.apply_historical_floor,            # CAT13
+    activity.contribution_demanda_interna,        # CAT01
+    indicator.pib_monthly_to_quarterly,           # CAT04
+    indicator.pib_annual_horizon,                 # CAT16 — después de CAT04
+    regional.pib_regional_ranking,                # CAT17 — antes de CAT14
+    calc_mode.default_yoy,                        # CAT14 (regional + actividad)
+    regional.antartica_standalone,                # CAT12 — BUG-B2
     # Overrides del filtro de catálogo — al final: leen el indicator_ent FINAL
     # (las reglas de arriba pueden cambiarlo) y solo fijan campos *_override.
-    Rule19_PerCapitaCuadro.force_no_activity,
-    Rule20_AhorroExternoCuadro.force_own_cuadro,
+    catalog_overrides.per_capita_cuadro,          # CAT19
+    catalog_overrides.ahorro_externo_cuadro,      # CAT20
 ]
 
 

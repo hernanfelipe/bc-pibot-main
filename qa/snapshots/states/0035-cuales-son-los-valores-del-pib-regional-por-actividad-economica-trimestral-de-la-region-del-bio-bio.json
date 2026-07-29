@@ -1,0 +1,265 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999973773956299,
+      "scope": 0.9999998807907104,
+      "data": 0.9857634902000427,
+      "metodologia": 0.0007066726684570312,
+      "calendario": 1.1920928955078125e-07
+    }
+  },
+  "state": {
+    "question": "cuales son los valores del pib regional por actividad economica trimestral de la region del bio bio",
+    "session_id": "snapshot-0035",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999973773956299,
+          "label": 1,
+          "confidence": 0.9999973773956299
+        },
+        "scope": {
+          "p_true": 0.9999998807907104,
+          "label": 1,
+          "confidence": 0.9999998807907104
+        },
+        "data": {
+          "p_true": 0.9857634902000427,
+          "label": 1,
+          "confidence": 0.9857634902000427
+        },
+        "metodologia": {
+          "p_true": 0.0007066726684570312,
+          "label": 0,
+          "confidence": 0.999293327331543
+        },
+        "calendario": {
+          "p_true": 1.1920928955078125e-07,
+          "label": 0,
+          "confidence": 0.9999998807907104
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999973773956299
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9857634902000427
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.999293327331543
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.998766
+        },
+        "activity": {
+          "label": "specific",
+          "confidence": 0.972527
+        },
+        "region": {
+          "label": "general",
+          "confidence": 0.998508
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.9998
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.990922
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib regional"
+            ],
+            "frequency": [
+              "trimestral"
+            ],
+            "activity": [
+              "bio bio"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cuales son los valores del pib regional por actividad economica trimestral de la region del bio bio",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999973773956299
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9857634902000427
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.999293327331543
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cuales",
+            "son",
+            "los",
+            "valores",
+            "del",
+            "pib",
+            "regional",
+            "por",
+            "actividad",
+            "economica",
+            "trimestral",
+            "de",
+            "la",
+            "region",
+            "del",
+            "bio",
+            "bio"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.998766
+            },
+            "activity": {
+              "label": "specific",
+              "confidence": 0.972527
+            },
+            "region": {
+              "label": "general",
+              "confidence": 0.998508
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.9998
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.990922
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "I-indicator",
+            "O",
+            "O",
+            "O",
+            "B-frequency",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-activity",
+            "I-activity"
+          ],
+          "entities": {
+            "indicator": [
+              "pib regional"
+            ],
+            "frequency": [
+              "trimestral"
+            ],
+            "activity": [
+              "bio bio"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N1",
+              "name": "infer_indicator",
+              "trace": "sin indicador explícito (span='pib regional', frequency=q) -> indicator=pib"
+            },
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "generic_indicator_with_region_or_investment",
+              "trace": "indicador genérico + contexto regional/inversión -> indicator=pib, frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

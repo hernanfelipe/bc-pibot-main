@@ -1,0 +1,233 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999980926513672,
+      "scope": 0.9999997615814209,
+      "data": 0.9931589961051941,
+      "metodologia": 0.0008357763290405273,
+      "calendario": 2.384185791015625e-07
+    }
+  },
+  "state": {
+    "question": "Cual es el pib a precios corrientes",
+    "session_id": "snapshot-0005",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999980926513672,
+          "label": 1,
+          "confidence": 0.9999980926513672
+        },
+        "scope": {
+          "p_true": 0.9999997615814209,
+          "label": 1,
+          "confidence": 0.9999997615814209
+        },
+        "data": {
+          "p_true": 0.9931589961051941,
+          "label": 1,
+          "confidence": 0.9931589961051941
+        },
+        "metodologia": {
+          "p_true": 0.0008357763290405273,
+          "label": 0,
+          "confidence": 0.9991642236709595
+        },
+        "calendario": {
+          "p_true": 2.384185791015625e-07,
+          "label": 0,
+          "confidence": 0.9999997615814209
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999980926513672
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9931589961051941
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9991642236709595
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999997615814209
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.999266
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.999421
+        },
+        "region": {
+          "label": "none",
+          "confidence": 0.99762
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.99652
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.998852
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib"
+            ],
+            "price": [
+              "a precios corrientes"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [
+              "co"
+            ],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "Cual es el pib a precios corrientes",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999980926513672
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9931589961051941
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9991642236709595
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999997615814209
+          }
+        },
+        "interpretation": {
+          "words": [
+            "Cual",
+            "es",
+            "el",
+            "pib",
+            "a",
+            "precios",
+            "corrientes"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.999266
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.999421
+            },
+            "region": {
+              "label": "none",
+              "confidence": 0.99762
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.99652
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.998852
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "B-price",
+            "I-price",
+            "I-price"
+          ],
+          "entities": {
+            "indicator": [
+              "pib"
+            ],
+            "price": [
+              "a precios corrientes"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [
+              "co"
+            ],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

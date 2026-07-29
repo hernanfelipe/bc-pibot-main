@@ -1,0 +1,227 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999480247497559,
+      "scope": 0.9996174573898315,
+      "data": 0.999967098236084,
+      "metodologia": 3.6954879760742188e-06,
+      "calendario": 1.1920928955078125e-07
+    }
+  },
+  "state": {
+    "question": "cual fue ultimo producto interno bruto o PIB",
+    "session_id": "snapshot-0001",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999480247497559,
+          "label": 1,
+          "confidence": 0.9999480247497559
+        },
+        "scope": {
+          "p_true": 0.9996174573898315,
+          "label": 1,
+          "confidence": 0.9996174573898315
+        },
+        "data": {
+          "p_true": 0.999967098236084,
+          "label": 1,
+          "confidence": 0.999967098236084
+        },
+        "metodologia": {
+          "p_true": 3.6954879760742188e-06,
+          "label": 0,
+          "confidence": 0.9999963045120239
+        },
+        "calendario": {
+          "p_true": 1.1920928955078125e-07,
+          "label": 0,
+          "confidence": 0.9999998807907104
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999480247497559
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9996174573898315
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.999967098236084
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9999963045120239
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.996382
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.999842
+        },
+        "region": {
+          "label": "none",
+          "confidence": 0.998298
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.979272
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999953
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "producto interno bruto",
+              "PIB"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cual fue ultimo producto interno bruto o PIB",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999480247497559
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9996174573898315
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.999967098236084
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9999963045120239
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cual",
+            "fue",
+            "ultimo",
+            "producto",
+            "interno",
+            "bruto",
+            "o",
+            "PIB"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.996382
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.999842
+            },
+            "region": {
+              "label": "none",
+              "confidence": 0.998298
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.979272
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999953
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "I-indicator",
+            "I-indicator",
+            "O",
+            "B-indicator"
+          ],
+          "entities": {
+            "indicator": [
+              "producto interno bruto",
+              "PIB"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999977350234985,
+      "scope": 0.9999997615814209,
+      "data": 0.996060311794281,
+      "metodologia": 0.00019532442092895508,
+      "calendario": 3.5762786865234375e-07
+    }
+  },
+  "state": {
+    "question": "cual es el pib de la región de atacama",
+    "session_id": "snapshot-0009",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999977350234985,
+          "label": 1,
+          "confidence": 0.9999977350234985
+        },
+        "scope": {
+          "p_true": 0.9999997615814209,
+          "label": 1,
+          "confidence": 0.9999997615814209
+        },
+        "data": {
+          "p_true": 0.996060311794281,
+          "label": 1,
+          "confidence": 0.996060311794281
+        },
+        "metodologia": {
+          "p_true": 0.00019532442092895508,
+          "label": 0,
+          "confidence": 0.999804675579071
+        },
+        "calendario": {
+          "p_true": 3.5762786865234375e-07,
+          "label": 0,
+          "confidence": 0.9999996423721313
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999977350234985
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.996060311794281
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.999804675579071
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999996423721313
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.99738
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.999598
+        },
+        "region": {
+          "label": "specific",
+          "confidence": 0.999754
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.998879
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999224
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "atacama"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "atacama"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cual es el pib de la región de atacama",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999977350234985
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.996060311794281
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.999804675579071
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999996423721313
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cual",
+            "es",
+            "el",
+            "pib",
+            "de",
+            "la",
+            "región",
+            "de",
+            "atacama"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.99738
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.999598
+            },
+            "region": {
+              "label": "specific",
+              "confidence": 0.999754
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.998879
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999224
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-region"
+          ],
+          "entities": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "atacama"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "atacama"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

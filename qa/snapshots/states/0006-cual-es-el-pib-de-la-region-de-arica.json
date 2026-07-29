@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9999988079071045,
+      "scope": 0.9999998807907104,
+      "data": 0.9750884771347046,
+      "metodologia": 0.001325070858001709,
+      "calendario": 1.1920928955078125e-07
+    }
+  },
+  "state": {
+    "question": "Cual es el pib de la region de arica",
+    "session_id": "snapshot-0006",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9999988079071045,
+          "label": 1,
+          "confidence": 0.9999988079071045
+        },
+        "scope": {
+          "p_true": 0.9999998807907104,
+          "label": 1,
+          "confidence": 0.9999998807907104
+        },
+        "data": {
+          "p_true": 0.9750884771347046,
+          "label": 1,
+          "confidence": 0.9750884771347046
+        },
+        "metodologia": {
+          "p_true": 0.001325070858001709,
+          "label": 0,
+          "confidence": 0.9986749291419983
+        },
+        "calendario": {
+          "p_true": 1.1920928955078125e-07,
+          "label": 0,
+          "confidence": 0.9999998807907104
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999988079071045
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9750884771347046
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9986749291419983
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.998031
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.999526
+        },
+        "region": {
+          "label": "specific",
+          "confidence": 0.999473
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.998871
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.99924
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "arica"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "arica_parinacota"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "Cual es el pib de la region de arica",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9999988079071045
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999998807907104
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9750884771347046
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9986749291419983
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        },
+        "interpretation": {
+          "words": [
+            "Cual",
+            "es",
+            "el",
+            "pib",
+            "de",
+            "la",
+            "region",
+            "de",
+            "arica"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.998031
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.999526
+            },
+            "region": {
+              "label": "specific",
+              "confidence": 0.999473
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.998871
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.99924
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-region"
+          ],
+          "entities": {
+            "indicator": [
+              "pib"
+            ],
+            "region": [
+              "arica"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [
+              "arica_parinacota"
+            ],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

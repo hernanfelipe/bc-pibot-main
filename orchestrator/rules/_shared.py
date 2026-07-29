@@ -1,8 +1,8 @@
-"""Infraestructura común para las reglas de negocio del post-clasificador.
+"""Infraestructura común de las reglas de negocio.
 
-Reúne el contenedor mutable ``ResolvedEntities``, helpers de normalización,
-el logger de traza ``_trace`` y ``_LEVEL_HINTS_RE``, compartido por varias
-familias de reglas.
+Reúne el contenedor mutable ``ResolvedEntities``, los helpers de normalización
+(``norm``, ``_ensure_text``, ``_extract_year``) y la traza de ambos pipelines:
+``_trace`` (reglas de datos, ``CATxx``) y ``ntrace`` (reglas de entidad, ``Nx``).
 """
 from __future__ import annotations
 
@@ -14,9 +14,10 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 
-# ============================================================================
-# INFRAESTRUCTURA COMÚN
-# ============================================================================
+def norm(value: Any) -> str:
+    """Valor → string en minúsculas sin espacios de borde (``''`` si es None)."""
+    return str(value or "").strip().lower()
+
 
 def _ensure_text(s: Any) -> str:
     return str(s or "")
@@ -87,17 +88,25 @@ class ResolvedEntities:
 
 
 def _trace(ent: ResolvedEntities, cat: str, name: str, msg: str) -> None:
-    """Registro estandarizado: [RULE] CAT_ID nombre | trace."""
+    """Traza de las reglas de DATOS: ``[RULE] CATxx nombre | msg`` + entrada
+    ``{category, name, trace}`` en ``ent.applied_rules``."""
     logger.info("[RULE] %s %s | %s", cat, name, msg)
     ent.applied_rules.append({"category": cat, "name": name, "trace": msg})
 
 
-# Hints léxicos compartidos: el usuario pide explícitamente el NIVEL/MONTO
-# de una serie (no su variación). Usado por Rule14 (PIB regional) y Rule18
-# (PIB por actividad) para NO forzar a yoy cuando hay intención de nivel.
-_LEVEL_HINTS_RE = re.compile(
-    r"\b(monto|nivel(?:es)?|valor(?:es)?\s+en\s+pesos?|"
-    r"miles\s+de\s+millones|cu[aá]nt[oa]s?\s+pesos?|en\s+pesos?\b|"
-    r"a\s+cu[aá]nto\s+ascien)",
-    re.IGNORECASE,
-)
+def ntrace(trace: Optional[List[Dict[str, str]]], rule: str, name: str, msg: str) -> None:
+    """Traza de las reglas de ENTIDAD (Nx): ``[NRULE]`` + entrada
+    ``{rule, name, trace}`` en el colector (si se pidió uno).
+
+    Espejo de ``_trace`` con otro prefijo para distinguir las dos familias en el
+    log: corren en nodos distintos (classify vs data) y sobre estructuras
+    distintas. Con ``trace=None`` solo loguea (los tests llaman
+    ``apply_entity_rules`` sin colector).
+
+    ⚠️ Trazar **solo cuando la regla cambia el resultado**. Una regla que se
+    evalúa y no dispara no va a la traza: si entrara, el ruido taparía la señal
+    y la traza dejaría de responder "¿por qué salió esto?".
+    """
+    logger.info("[NRULE] %s %s | %s", rule, name, msg)
+    if trace is not None:
+        trace.append({"rule": rule, "name": name, "trace": msg})

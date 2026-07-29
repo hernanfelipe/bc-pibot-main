@@ -1,0 +1,233 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.999997615814209,
+      "scope": 0.9999997615814209,
+      "data": 0.963241696357727,
+      "metodologia": 0.002596557140350342,
+      "calendario": 5.960464477539062e-07
+    }
+  },
+  "state": {
+    "question": "Cual es el valor del pib regional",
+    "session_id": "snapshot-0022",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.999997615814209,
+          "label": 1,
+          "confidence": 0.999997615814209
+        },
+        "scope": {
+          "p_true": 0.9999997615814209,
+          "label": 1,
+          "confidence": 0.9999997615814209
+        },
+        "data": {
+          "p_true": 0.963241696357727,
+          "label": 1,
+          "confidence": 0.963241696357727
+        },
+        "metodologia": {
+          "p_true": 0.002596557140350342,
+          "label": 0,
+          "confidence": 0.9974034428596497
+        },
+        "calendario": {
+          "p_true": 5.960464477539062e-07,
+          "label": 0,
+          "confidence": 0.9999994039535522
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.999997615814209
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.963241696357727
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9974034428596497
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999994039535522
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.99972
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.998922
+        },
+        "region": {
+          "label": "general",
+          "confidence": 0.99109
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.998023
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999633
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "pib regional"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "Cual es el valor del pib regional",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.999997615814209
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9999997615814209
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.963241696357727
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9974034428596497
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999994039535522
+          }
+        },
+        "interpretation": {
+          "words": [
+            "Cual",
+            "es",
+            "el",
+            "valor",
+            "del",
+            "pib",
+            "regional"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.99972
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.998922
+            },
+            "region": {
+              "label": "general",
+              "confidence": 0.99109
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.998023
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999633
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-indicator",
+            "I-indicator"
+          ],
+          "entities": {
+            "indicator": [
+              "pib regional"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N1",
+              "name": "infer_indicator",
+              "trace": "sin indicador explícito (span='pib regional', frequency=-) -> indicator=imacec"
+            },
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "generic_indicator_with_region_or_investment",
+              "trace": "indicador genérico + contexto regional/inversión -> indicator=pib, frequency=q"
+            },
+            {
+              "rule": "N8",
+              "name": "pib_regional_forces_nsa",
+              "trace": "PIB regional: el cuadro solo existe en serie original, sin importar el calc_mode -> seasonality=nsa"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}

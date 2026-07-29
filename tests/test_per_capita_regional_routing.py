@@ -74,7 +74,8 @@ def _route(entities, *, region_cls, activity_cls, calc_mode="original"):
         _build_search_kwargs,
         _filter_series_by_entities,
     )
-    from orchestrator.rules import ResolvedEntities, Rule19_PerCapitaCuadro
+    from orchestrator.rules import ResolvedEntities
+    from orchestrator.rules.catalog_overrides import per_capita_cuadro
 
     norm = _resolve(entities, HeadContext(calc_mode=calc_mode, req_form="latest"))
     ent = ResolvedEntities(
@@ -90,12 +91,12 @@ def _route(entities, *, region_cls, activity_cls, calc_mode="original"):
         question="",
     )
     # El override has_activity=0 para per cápita ya no vive inline en
-    # _build_search_kwargs: lo fija Rule19 (rules/catalog_overrides.py) dentro
+    # _build_search_kwargs: lo fija CAT19 (rules/catalog_overrides.py) dentro
     # del pipeline. Este harness no corre apply_business_rules completo (con
     # question="" otras reglas agregarían price/hist a los kwargs y el test
     # dejaría de aislar el ruteo por cuadro), así que aplica solo la regla
     # migrada, que es la que participa de esta resolución.
-    Rule19_PerCapitaCuadro.force_no_activity(ent)
+    per_capita_cuadro(ent)
     kwargs = _build_search_kwargs(ent)
     matches = search_output_payloads(data_store_dir(), **kwargs)
     if not matches:

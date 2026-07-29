@@ -12,7 +12,8 @@ gatillan desde la pregunta del usuario y cómo impactan la respuesta final
 > **Cambio de arquitectura (importante):** el antiguo monolito
 > `rules/business_rule.py` fue **eliminado**. Las reglas de negocio del
 > post-clasificador viven ahora en el paquete modular
-> [`orchestrator/rules/`](../orchestrator/rules/) (`Rule01`–`Rule20`),
+> [`orchestrator/rules/`](../orchestrator/rules/) (funciones planas
+> `CAT01`–`CAT20`, agrupadas por el campo que deciden),
 > orquestadas por `apply_business_rules`.
 
 ---
@@ -61,22 +62,21 @@ El catálogo completo está en
 
 | Regla | Para qué sirve |
 | --- | --- |
-| `Rule01` | Contribución grupal → abre desglose `general`. |
-| `Rule02` | Variación natural / desestacionalizada → `prev_period`. |
-| `Rule03` | IMACEC siempre mensual. |
-| `Rule04` | PIB no mensual → trimestral. |
-| `Rule07` | IMACEC sin actividad → `activity='imacec'`. |
-| `Rule09` | Resuelve precio (`co`/`enc`) y desambigua PIB real. |
-| `Rule10` | Participación / share. |
-| `Rule12` | Alias geográfico Antártica → aviso. |
-| `Rule13` | Pisos históricos + "primer dato disponible". |
-| `Rule14` | PIB regional puntual → `yoy` por defecto. |
-| `Rule15` | "Crecimiento de Chile en N años" → PIB. |
-| `Rule16` | PIB con horizonte plurianual → frecuencia anual. |
-| `Rule17` | "Región que más/menos creció" → cuadro regional. |
-| `Rule18` | PIB por actividad → `yoy` por defecto. |
-| `Rule19` | Per cápita → cuadro sin desglose por actividad (`has_activity=0`). |
-| `Rule20` | Ahorro externo → cuadro propio (`has_investment=0`, sin filtro de precio). |
+| `CAT01` | Contribución grupal → abre desglose `general`. |
+| `CAT02` | Variación natural / desestacionalizada → `prev_period`. |
+| `CAT03` | IMACEC siempre mensual. |
+| `CAT04` | PIB no mensual → trimestral. |
+| `CAT07` | IMACEC sin actividad → `activity='imacec'`. |
+| `CAT09` | Resuelve precio (`co`/`enc`). |
+| `CAT10` | Participación / share. |
+| `CAT12` | Alias geográfico Antártica → aviso. |
+| `CAT13` | Pisos históricos + "primer dato disponible". |
+| `CAT14` | PIB regional o por actividad → `yoy` por defecto (fusión de las ex Rule14/Rule18). |
+| `CAT15` | "Crecimiento de Chile/la economía en años" y "PIB real" → PIB. |
+| `CAT16` | PIB con horizonte plurianual → frecuencia anual. |
+| `CAT17` | "Región que más/menos creció" → cuadro regional. |
+| `CAT19` | Per cápita → cuadro sin desglose por actividad (`has_activity=0`). |
+| `CAT20` | Ahorro externo → cuadro propio (`has_investment=0`, sin filtro de precio). |
 
 > Las categorías `08` y `11` son **huecos históricos** de numeración; no se
 > renumeran las reglas existentes.
@@ -99,13 +99,13 @@ El catálogo completo está en
 
 | Pregunta | Reglas clave | Respuesta esperada |
 | --- | --- | --- |
-| `cuál es el valor del PIB` | `Rule09` (precio) + defaults de `calc_mode` | general o específica con variación coherente |
-| `cuál es el valor del IMACEC` | `Rule03` (mensual), `Rule07` (actividad) | específica IMACEC |
-| `PIB minero` | `Rule18` → `yoy` | variación interanual de la actividad |
-| `PIB de la región de Los Ríos` | `Rule14` → `yoy` regional | específica regional (o general si no hay serie) |
-| `PIB de 1985` | `Rule13` (piso histórico) | serie histórica empalmada con nota de piso |
-| `crecimiento de Chile en los últimos 10 años` | `Rule15` + `Rule16` | PIB anual de horizonte plurianual |
-| `cuánto pesa la minería en el PIB` | `Rule10` (share) | participación (% sobre el PIB) |
+| `cuál es el valor del PIB` | `CAT09` (precio) + defaults de `calc_mode` | general o específica con variación coherente |
+| `cuál es el valor del IMACEC` | `CAT03` (mensual), `CAT07` (actividad) | específica IMACEC |
+| `PIB minero` | `CAT14` (rama actividad) → `yoy` | variación interanual de la actividad |
+| `PIB de la región de Los Ríos` | `CAT14` (rama regional) → `yoy` | específica regional (o general si no hay serie) |
+| `PIB de 1985` | `CAT13` (piso histórico) | serie histórica empalmada con nota de piso |
+| `crecimiento de Chile en los últimos 10 años` | `CAT15` + `CAT16` | PIB anual de horizonte plurianual |
+| `cuánto pesa la minería en el PIB` | `CAT10` (share) | participación (% sobre el PIB) |
 | `cuál es el dólar` / `quién es la presidenta` | cabeza `scope` del router (< τ) | bloqueo con guardrail "solo PIB/IMACEC" |
 
 ---

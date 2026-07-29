@@ -5,7 +5,8 @@ Verifica que los siguientes módulos existan y cumplan el contrato esperado
 antes de promover el código a otra rama / repositorio:
 
   1. orchestrator.rules           → API pública (entradas de los dos
-                                    pipelines + clases de reglas).
+                                    pipelines) + funciones-regla en sus
+                                    módulos, enchufadas a _RULES_PIPELINE.
   2. orchestrator.data.response   → SYSTEM_PROMPT + builders críticos
                                     (incluye apertura literal de
                                     CONTRIBUCIÓN GRUPAL).
@@ -38,24 +39,40 @@ POST_CLASSIFIER_SYMBOLS = [
     "apply_entity_rules",
     "coerce_req_form_from_period_and_frequency",
     "HeadContext",
-    # Clases de reglas del pipeline de datos
-    "Rule01_ContribucionGrupal",
-    "Rule02_VariacionesDesest",
-    "Rule03_ValidacionPeriodoIMACEC",
-    "Rule04_CrecimientoPIB",
-    "Rule07_ContribucionIndividual",
-    "Rule09_NivelesNominales",
-    "Rule10_Participaciones",
-    "Rule12_PibRegional",
-    "Rule13_Historicos",
-    "Rule14_PibRegionalDefaultYoY",
-    "Rule15_CrecimientoChileToPIB",
-    "Rule16_PibLargoPlazoAnual",
-    "Rule17_PibRegionalRanking",
-    "Rule18_PibActivityDefaultYoY",
-    "Rule19_PerCapitaCuadro",
-    "Rule20_AhorroExternoCuadro",
 ]
+
+# Funciones-regla del pipeline de datos (módulo → símbolos). El ORDEN de
+# ejecución lo pinnea tests/test_rules_pipeline_order.py; acá solo se valida
+# que las reglas existan y sigan enchufadas a _RULES_PIPELINE.
+RULES_MODULES = {
+    "orchestrator.rules.calc_mode": [
+        "detect_share_intent",           # CAT10
+        "natural_freq_is_prev_period",   # CAT02
+        "sa_implies_prev_period",        # CAT02
+        "default_yoy",                   # CAT14
+    ],
+    "orchestrator.rules.indicator": [
+        "imacec_force_monthly",          # CAT03
+        "pib_monthly_to_quarterly",      # CAT04
+        "disambiguate_growth_to_pib",    # CAT15
+        "pib_annual_horizon",            # CAT16
+    ],
+    "orchestrator.rules.activity": [
+        "contribution_force_general",    # CAT01
+        "contribution_demanda_interna",  # CAT01
+        "imacec_default_activity",       # CAT07
+    ],
+    "orchestrator.rules.prices": ["assign_price"],                # CAT09
+    "orchestrator.rules.regional": [
+        "pib_regional_ranking",          # CAT17
+        "antartica_standalone",          # CAT12
+    ],
+    "orchestrator.rules.historical": ["apply_historical_floor"],  # CAT13
+    "orchestrator.rules.catalog_overrides": [
+        "per_capita_cuadro",             # CAT19
+        "ahorro_externo_cuadro",         # CAT20
+    ],
+}
 
 RESPONSE_SYMBOLS = [
     "SYSTEM_PROMPT",
@@ -118,6 +135,31 @@ def _check_post_classifier() -> ModuleResult:
         return res
 
     res.missing_symbols = _check_symbols(mod, POST_CLASSIFIER_SYMBOLS)
+
+    # Funciones-regla en sus módulos + enchufadas al pipeline.
+    pipeline_rules = set()
+    try:
+        pipeline_mod = importlib.import_module("orchestrator.rules.pipeline")
+        pipeline_rules = {
+            getattr(r, "__qualname__", str(r))
+            for r in getattr(pipeline_mod, "_RULES_PIPELINE", [])
+        }
+    except Exception as exc:  # pragma: no cover
+        res.error = f"import error (pipeline): {exc}"
+
+    for mod_name, symbols in RULES_MODULES.items():
+        try:
+            rules_mod = importlib.import_module(mod_name)
+        except Exception as exc:
+            res.missing_symbols.append(f"{mod_name} (import error: {exc})")
+            continue
+        for sym in symbols:
+            if not hasattr(rules_mod, sym):
+                res.missing_symbols.append(f"{mod_name}.{sym}")
+            elif sym not in pipeline_rules:
+                res.missing_anchors.append(
+                    f"{sym} no está enchufada a _RULES_PIPELINE"
+                )
 
     res.ok = not res.missing_symbols and not res.missing_anchors
     return res

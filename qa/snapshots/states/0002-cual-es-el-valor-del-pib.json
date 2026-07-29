@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "captured_at": "2026-07-29T13:44:56Z",
+    "git_sha": "1e26ecf",
+    "predict_url": "http://localhost:8000/predict",
+    "router_scores": {
+      "macro": 0.9997681975364685,
+      "scope": 0.9956187605857849,
+      "data": 0.9999704360961914,
+      "metodologia": 1.0728836059570312e-05,
+      "calendario": 1.1920928955078125e-07
+    }
+  },
+  "state": {
+    "question": "cual es el valor del PIB",
+    "session_id": "snapshot-0002",
+    "conversation_history": [],
+    "classification": {
+      "routing": {
+        "macro": {
+          "p_true": 0.9997681975364685,
+          "label": 1,
+          "confidence": 0.9997681975364685
+        },
+        "scope": {
+          "p_true": 0.9956187605857849,
+          "label": 1,
+          "confidence": 0.9956187605857849
+        },
+        "data": {
+          "p_true": 0.9999704360961914,
+          "label": 1,
+          "confidence": 0.9999704360961914
+        },
+        "metodologia": {
+          "p_true": 1.0728836059570312e-05,
+          "label": 0,
+          "confidence": 0.9999892711639404
+        },
+        "calendario": {
+          "p_true": 1.1920928955078125e-07,
+          "label": 0,
+          "confidence": 0.9999998807907104
+        },
+        "raw": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9997681975364685
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9956187605857849
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9999704360961914
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9999892711639404
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        }
+      },
+      "series": {
+        "calc_mode": {
+          "label": "original",
+          "confidence": 0.999506
+        },
+        "activity": {
+          "label": "none",
+          "confidence": 0.998876
+        },
+        "region": {
+          "label": "none",
+          "confidence": 0.997864
+        },
+        "investment": {
+          "label": "none",
+          "confidence": 0.993518
+        },
+        "req_form": {
+          "label": "latest",
+          "confidence": 0.999716
+        },
+        "entities": {
+          "raw": {
+            "indicator": [
+              "PIB"
+            ]
+          },
+          "normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          }
+        }
+      },
+      "predict_raw": {
+        "text": "cual es el valor del PIB",
+        "routing": {
+          "macro": {
+            "label": 1,
+            "confidence": 0.9997681975364685
+          },
+          "scope": {
+            "label": 1,
+            "confidence": 0.9956187605857849
+          },
+          "data": {
+            "label": 1,
+            "confidence": 0.9999704360961914
+          },
+          "metodologia": {
+            "label": 0,
+            "confidence": 0.9999892711639404
+          },
+          "calendario": {
+            "label": 0,
+            "confidence": 0.9999998807907104
+          }
+        },
+        "interpretation": {
+          "words": [
+            "cual",
+            "es",
+            "el",
+            "valor",
+            "del",
+            "PIB"
+          ],
+          "intents": {
+            "calc_mode": {
+              "label": "original",
+              "confidence": 0.999506
+            },
+            "activity": {
+              "label": "none",
+              "confidence": 0.998876
+            },
+            "region": {
+              "label": "none",
+              "confidence": 0.997864
+            },
+            "investment": {
+              "label": "none",
+              "confidence": 0.993518
+            },
+            "req_form": {
+              "label": "latest",
+              "confidence": 0.999716
+            }
+          },
+          "slot_tags": [
+            "O",
+            "O",
+            "O",
+            "O",
+            "O",
+            "B-indicator"
+          ],
+          "entities": {
+            "indicator": [
+              "PIB"
+            ]
+          },
+          "entities_normalized": {
+            "indicator": [
+              "pib"
+            ],
+            "seasonality": [
+              "nsa"
+            ],
+            "frequency": [
+              "q"
+            ],
+            "activity": [],
+            "region": [],
+            "investment": [],
+            "price": [],
+            "period": [
+              "2026-04-01",
+              "2026-06-30"
+            ]
+          },
+          "entity_rules_applied": [
+            {
+              "rule": "N2",
+              "name": "default_seasonality",
+              "trace": "sin estacionalidad explícita (calc_mode=original) -> seasonality=nsa"
+            },
+            {
+              "rule": "N9",
+              "name": "pib_default_frequency",
+              "trace": "PIB sin frecuencia explícita -> frequency=q"
+            }
+          ]
+        }
+      }
+    },
+    "route_decision": "data"
+  }
+}
