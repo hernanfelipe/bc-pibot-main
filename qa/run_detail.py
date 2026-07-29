@@ -54,18 +54,29 @@ def _indent(text: str, spaces: int) -> str:
 def _extract_classification_info(classification: Any) -> Dict[str, Any]:
     if classification is None:
         return {}
+    routing = getattr(classification, "routing", None)
+    series = getattr(classification, "series", None)
+    entity_signals = getattr(series, "entities", None)
+
+    def _head(name: str) -> Any:
+        head = getattr(series, name, None)
+        if head is None:
+            return None
+        return {
+            "label": getattr(head, "label", None),
+            "confidence": getattr(head, "confidence", None),
+        }
+
     return {
-        "intent": getattr(classification, "intent", None),
-        "confidence": getattr(classification, "confidence", None),
-        "entities": getattr(classification, "entities", None),
-        "normalized": getattr(classification, "normalized", None),
-        "macro": getattr(classification, "macro", None),
-        "context": getattr(classification, "context", None),
-        "calc_mode": getattr(classification, "calc_mode", None),
-        "activity": getattr(classification, "activity", None),
-        "region": getattr(classification, "region", None),
-        "investment": getattr(classification, "investment", None),
-        "req_form": getattr(classification, "req_form", None),
+        "entities": getattr(entity_signals, "raw", None),
+        "normalized": getattr(entity_signals, "normalized", None),
+        "router_scores": getattr(routing, "scores", None),
+        "routing": getattr(routing, "raw", None),
+        "calc_mode": _head("calc_mode"),
+        "activity": _head("activity"),
+        "region": _head("region"),
+        "investment": _head("investment"),
+        "req_form": _head("req_form"),
         "predict_raw": getattr(classification, "predict_raw", None),
     }
 
@@ -176,12 +187,23 @@ def _rebuild_openai_messages(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 class OpenAICapture:
-    """Intercepta stream_data_response para capturar mensajes y tiempo."""
+    """Intercepta stream_data_response para capturar mensajes, tiempo y la
+    trazabilidad del nodo DATA.
+
+    El grafo no publica trazabilidad (ni en el estado ni por eventos): el
+    payload que recibe ``stream_data_response`` ya trae todo lo que este
+    reporte necesita — ``entities`` es el ``asdict(ResolvedEntities)``
+    post-reglas (con ``applied_rules``), ``observations.series`` la serie
+    objetivo, y ``_url_debug`` lo escribe el propio generador.
+    """
 
     def __init__(self):
         self.messages: List[Dict[str, Any]] = []
         self.elapsed_seconds: float = 0.0
         self.stage_ms: Dict[str, float] = {}
+        self.data_classification: Dict[str, Any] = {}
+        self.url_debug: Dict[str, Any] = {}
+        self.target_series: Optional[str] = None
         self._patched = False
 
     def install(self):
@@ -196,11 +218,23 @@ class OpenAICapture:
             instrumented_payload = dict(payload)
             instrumented_payload["_timing"] = timing
             capture.messages = _rebuild_openai_messages(payload)
+
+            # Trazabilidad del nodo DATA, directo del payload.
+            entities = payload.get("entities")
+            if isinstance(entities, dict):
+                capture.data_classification = dict(entities)
+            store_series = (payload.get("observations") or {}).get("series") or []
+            capture.target_series = (
+                store_series[0].get("series_id") if store_series else None
+            )
+
             t0 = time.perf_counter()
             for chunk in original_stream(instrumented_payload):
                 yield chunk
-            if "_url_debug" in instrumented_payload:
-                payload["_url_debug"] = instrumented_payload.get("_url_debug")
+            url_debug = instrumented_payload.get("_url_debug")
+            if isinstance(url_debug, dict):
+                payload["_url_debug"] = url_debug
+                capture.url_debug = url_debug
             capture.elapsed_seconds = time.perf_counter() - t0
             capture.stage_ms = {
                 "openai_tool_calls_ms": float(timing.get("openai_tool_calls_ms", 0.0) or 0.0),
@@ -273,22 +307,15 @@ class DetailTracer:
                 self._route_decision = self._current_state.get("route_decision")
 
         if node_name == "data":
-            self._data_classification = (
-                delta.get("data_classification")
-                or self._current_state.get("data_classification")
-            )
-            data_classification = self._data_classification if isinstance(self._data_classification, dict) else {}
-            self._url_debug = (
-                delta.get("url_debug")
-                or self._current_state.get("url_debug")
-                or data_classification.get("__url_debug")
-                or {}
-            )
+            # La trazabilidad del nodo DATA la aporta OpenAICapture (que
+            # intercepta stream_data_response); el grafo no la publica.
+            capture = self._openai_capture
+            if capture is not None:
+                self._data_classification = capture.data_classification or None
+                self._url_debug = capture.url_debug or {}
             self._memory_input = {
                 "output": delta.get("output", ""),
-                "series": delta.get("series"),
-                "parsed_point": delta.get("parsed_point"),
-                "parsed_range": delta.get("parsed_range"),
+                "series": capture.target_series if capture is not None else None,
             }
 
         self._current_state.update(delta)
@@ -467,8 +494,7 @@ def run_detail_standalone(question: str) -> str:
         session_id = f"detail-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}"
         state: Dict[str, Any] = {
             "question": question,
-            "history": [],
-            "context": {"session_id": session_id},
+            "session_id": session_id,
         }
         cfg = {
             "configurable": {

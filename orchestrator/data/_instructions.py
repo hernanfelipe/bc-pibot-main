@@ -681,6 +681,20 @@ def _build_incomplete_period_instruction(
                 f"Luego USA get_series_data para obtener la cifra de {latest_label} y entrégala."
             )
 
+    # Si el usuario pidió un SUB-PERÍODO puntual (un trimestre/mes concreto, p.ej.
+    # "primer trimestre 2026") y ese período SÍ está disponible, NO corresponde el
+    # aviso de "año no cerrado": se pidió el trimestre, no el año completo. El token
+    # de un sub-período tiene granularidad fina (len>4: '2026-Q1'/'2026-01'),
+    # mientras que un año es 'YYYY' (len 4). Un rango que abarca el año completo
+    # produce start≠end (Q1..Q4) y no entra aquí.
+    period_values = entities_ctx.get("period_ent") or []
+    if isinstance(period_values, list) and period_values:
+        start_tok = _canonicalize_period_token(freq_code, period_values[0]) or ""
+        end_tok = _canonicalize_period_token(freq_code, period_values[-1]) or ""
+        is_specific_subperiod = bool(start_tok) and start_tok == end_tok and len(start_tok) > 4
+        if is_specific_subperiod and start_tok <= latest_period:
+            return None
+
     requested_year = _extract_requested_year(entities_ctx, question)
     if requested_year:
         expected_final = f"{requested_year}-12" if freq_code == "M" else f"{requested_year}-Q4"

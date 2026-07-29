@@ -7,8 +7,6 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from orchestrator.classifier.intent_store import IntentStoreBase
-
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -37,66 +35,6 @@ def _coerce_indicator_value(value: Any) -> Optional[str]:
     return None
 
 
-def _coerce_intent_label(value: Any) -> Optional[str]:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        text = value.strip()
-        return text.lower() or None
-    if isinstance(value, dict):
-        label = value.get("label")
-        if isinstance(label, str):
-            text = label.strip()
-            return text.lower() or None
-    return None
-
-
-def _extract_indicator_context_from_entities(entities: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
-    if not isinstance(entities, dict):
-        return None
-    jointbert = entities.get("jointbert")
-    if not isinstance(jointbert, dict):
-        return None
-    normalized = jointbert.get("normalized")
-    if not isinstance(normalized, dict):
-        return None
-    indicator = _coerce_indicator_value(normalized.get("indicator"))
-    sector = _coerce_indicator_value(normalized.get("sector"))
-    component = _coerce_indicator_value(normalized.get("component"))
-    if not sector:
-        sector = component
-    if indicator or sector:
-        context: Dict[str, str] = {}
-        if indicator:
-            context["indicator"] = indicator
-        if sector:
-            context["sector"] = sector
-            context.setdefault("component", sector)
-        elif component:
-            context["component"] = component
-        return context
-    return None
-
-
-def _get_last_indicator_context(intent_store: Optional[IntentStoreBase], session_id: Optional[str]) -> Optional[Dict[str, str]]:
-    if not session_id or not intent_store or not hasattr(intent_store, "history"):
-        return None
-    try:
-        records = intent_store.history(session_id, k=25)
-    except Exception:
-        logger.debug("[GRAPH] Unable to read intent history for indicator context", exc_info=True)
-        return None
-    for record in reversed(records or []):
-        context = _extract_indicator_context_from_entities(getattr(record, "entities", None))
-        if context:
-            try:
-                logger.debug("[GRAPH] indicator_context_resolved session_id=%s context=%s", session_id, context)
-            except Exception:
-                logger.exception("[GRAPH] Failed to log indicator_context")
-            return context
-    return None
-
-
 def extract_chart_metadata_from_output(output: str) -> Optional[Dict[str, str]]:
     if not output:
         return None
@@ -116,30 +54,18 @@ def extract_chart_metadata_from_output(output: str) -> Optional[Dict[str, str]]:
     }
 
 
-def generate_suggested_questions(state: AgentState, intent_store: Optional[IntentStoreBase]) -> List[str]:
+def generate_suggested_questions(state: AgentState) -> List[str]:
     suggestions: List[str] = []
-    session_id = state.get("session_id")
-    entities = state.get("entities") or []
-    primary_entity = next((ent for ent in entities if isinstance(ent, dict)), None)
-    indicator = None
-    component = None
-    seasonality = None
-    period: Optional[str] = None
-    if primary_entity:
-        indicator = primary_entity.get("indicator") or primary_entity.get("indicador")
-        component = primary_entity.get("activity") or primary_entity.get("component")
-        seasonality = primary_entity.get("seasonality")
-    indicator = _coerce_indicator_value(indicator)
-    component = _coerce_indicator_value(component)
-    seasonality = _coerce_indicator_value(seasonality)
+    # Entidades normalizadas del turno (classification.series.entities.normalized).
     classification = state.get("classification")
-    intent = _coerce_intent_label(getattr(classification, "intent", None) if classification else None)
-
-    if not indicator:
-        last_ctx = _get_last_indicator_context(intent_store, session_id)
-        if last_ctx:
-            indicator = _coerce_indicator_value(last_ctx.get("indicator")) or indicator
-            component = component or _coerce_indicator_value(last_ctx.get("component") or last_ctx.get("sector"))
+    series = getattr(classification, "series", None) if classification is not None else None
+    signals = getattr(series, "entities", None)
+    normalized = getattr(signals, "normalized", None)
+    normalized = normalized if isinstance(normalized, dict) else {}
+    indicator = _coerce_indicator_value(normalized.get("indicator"))
+    component = _coerce_indicator_value(normalized.get("activity"))
+    seasonality = _coerce_indicator_value(normalized.get("seasonality"))
+    period: Optional[str] = _coerce_indicator_value(normalized.get("period"))
 
     if not indicator:
         suggestions.extend(
@@ -175,9 +101,6 @@ def generate_suggested_questions(state: AgentState, intent_store: Optional[Inten
 
         if period:
             suggestions.append(f"¿Cómo ha evolucionado el {indicator} en los últimos años?")
-
-        if intent in ("methodology", "definition"):
-            suggestions.insert(0, f"¿Cuál es el último valor del {indicator}?")
 
     seen = set()
     unique_suggestions = []

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from rules.post_classifier import ResolvedEntities, apply_business_rules
+from orchestrator.rules import ResolvedEntities, apply_business_rules
 from orchestrator.data.response import (
     _is_level_only_query,
     _pick_level_target_series,

@@ -16,6 +16,17 @@ from typing import Dict, List
 
 INDICATOR_TERMS: Dict[str, List[str]] = {
     "imacec": ["imacec"],
+    "pib": ["pib", "producto interno bruto", "producto bruto", "interno bruto"],
+}
+
+# Subconjunto que identifica un indicador de forma **inequívoca**. Se usa (con un
+# umbral más estricto) para decidir si un span es genérico — "la economía", "el
+# banco central" — y hay que inferir el indicador en la capa de reglas. Es más
+# corto que INDICATOR_TERMS a propósito: las variantes parciales ("producto
+# bruto") sirven para traducir un span que ya se sabe indicador, pero no para
+# afirmar que un span cualquiera lo sea.
+EXPLICIT_INDICATOR_TERMS: Dict[str, List[str]] = {
+    "imacec": ["imacec"],
     "pib": ["pib", "producto interno bruto"],
 }
 
@@ -58,6 +69,17 @@ FREQUENCY_TERMS: Dict[str, List[str]] = {
     ],
 }
 
+# ─── Modificador per cápita ────────────────────────────────────────────────────
+# "per cápita" NO es una actividad económica: es un modificador de primera clase
+# del indicador PIB (equivalente a seasonality/frequency) que enruta a un cuadro
+# distinto (PIB per cápita nacional o regional). Se define aquí como única fuente
+# de verdad declarativa y se referencia desde los vocabularios de actividad por
+# compatibilidad con el puente `activity=per_capita → indicator=pib_per_capita`.
+PER_CAPITA_TERMS: List[str] = [
+    "per capita", "per cápita", "percapita", "por habitante", "por persona",
+    "por cada habitante",
+]
+
 # ─── Actividades por indicador ─────────────────────────────────────────────────
 
 ACTIVITY_TERMS_IMACEC: Dict[str, List[str]] = {
@@ -72,10 +94,7 @@ ACTIVITY_TERMS_IMACEC: Dict[str, List[str]] = {
         "impuestos", "impuestos netos sobre productos", "impuestos netos",
         "impuestos sobre productos", "impuestos sobre productos netos",
     ],
-    "per_capita": [
-        "per capita", "per cápita", "percapita", "por habitante", "por persona",
-        "por cada habitante",
-    ],
+    "per_capita": PER_CAPITA_TERMS,
 }
 
 ACTIVITY_TERMS_PIB: Dict[str, List[str]] = {
@@ -170,10 +189,7 @@ ACTIVITY_TERMS_PIB: Dict[str, List[str]] = {
         "impuestos", "impuestos netos sobre productos", "impuestos netos",
         "impuestos sobre productos", "impuestos sobre productos netos",
     ],
-    "per_capita": [
-        "per capita", "per cápita", "por habitante", "por persona",
-        "por cada habitante",
-    ],
+    "per_capita": PER_CAPITA_TERMS,
 }
 
 # Subconjunto de actividades PIB para contexto regional.
@@ -427,16 +443,6 @@ SPANISH_NUMBER_WORDS: Dict[str, int] = {
     "quince": 15, "dieciseis": 16, "diecisiete": 17, "dieciocho": 18,
     "diecinueve": 19, "veinte": 20,
 }
-
-# ─── Términos genéricos que NO identifican a un indicador concreto ─────────────
-
-GENERIC_INDICATOR_TERMS: List[str] = [
-    "economia", "actividad economica", "economico", "economica",
-    "economia chilena", "crecimiento económico",
-    # Referencias a fuentes de datos (no son indicadores específicos)
-    "bde", "bc", "banco central", "bcentral", "banco de españa",
-    "banco central de chile", "bcch",
-]
 
 # ─── Zona horaria de referencia ────────────────────────────────────────────────
 

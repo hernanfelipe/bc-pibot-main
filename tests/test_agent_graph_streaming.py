@@ -1,7 +1,15 @@
 import types
 
 from orchestrator.graph import agent_graph as ag
-from orchestrator.classifier.intent_memory import IntentRecord
+from orchestrator.graph.nodes import classify as classify_mod
+from orchestrator.graph.nodes import router as router_mod
+from orchestrator.classifier.models import (
+    BinaryHeadPrediction,
+    ClassificationResult,
+    EntitySignals,
+    RoutingSignals,
+    SeriesSignals,
+)
 
 
 class DummyChunk:
@@ -31,7 +39,7 @@ def test_yield_openai_stream_chunks_non_iterable_no_content():
     assert list(ag._yield_openai_stream_chunks(NoIter())) == []
 
 
-def test_ingest_node_captures_user_turn_id(monkeypatch):
+def test_ingest_node_registers_user_turn(monkeypatch):
     class StubMemory:
         def __init__(self):
             self.user_turns = []
@@ -45,137 +53,106 @@ def test_ingest_node_captures_user_turn_id(monkeypatch):
 
     stub_memory = StubMemory()
     monkeypatch.setattr(ag, "_MEMORY", stub_memory, raising=False)
-    state = {"question": "Hola", "history": [], "context": {"session_id": "sess-1"}}
+    state = {"question": "Hola", "session_id": "sess-1"}
     result = ag.ingest_node(state)
-    assert result["user_turn_id"] == 42
+    assert stub_memory.user_turns == [("sess-1", "Hola")]
+    assert result["session_id"] == "sess-1"
 
 
-def test_classify_node_persists_intent_event(monkeypatch):
-    class StubStore:
-        def __init__(self):
-            self.calls = []
+def test_classify_node_publishes_only_classification(monkeypatch):
+    """El nodo classify trae la clasificación y la normaliza en el mismo paso.
 
-        def record(
-            self,
-            session_id,
-            intent,
-            score,
-            *,
-            spans=None,
-            entities=None,
-            intent_raw=None,
-            predict_raw=None,
-            turn_id=0,
-            model_version=None,
-        ):
-            self.calls.append(
-                {
-                    "session_id": session_id,
-                    "intent": intent,
-                    "score": score,
-                    "spans": spans or [],
-                    "entities": entities or {},
-                    "intent_raw": intent_raw or {},
-                    "predict_raw": predict_raw or {},
-                    "turn_id": turn_id,
-                }
-            )
+    Publica UNA sola clave: el estado no lleva un campo de status (la
+    degradación es observable en la propia clasificación; el detalle va al log
+    del nodo).
+    """
 
-    stub_store = StubStore()
-    monkeypatch.setattr(ag, "_INTENT_STORE", stub_store, raising=False)
+    def fake_classify(question):
+        return ClassificationResult()
 
-    def fake_classify(question, history):
-        return types.SimpleNamespace(query_type="DATA"), "hist"
+    monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
 
-    def fake_build_intent_info(cls):
-        return {
-            "intent": "ask_data",
-            "score": 0.75,
-            "spans": [{"text": "foo", "label": "O", "start": 0, "end": 3}],
-            "entities": {"domain": "IMACEC"},
-            "intent_raw": {"intent": "ask_data", "source": "router"},
-            "predict_raw": {"entities": {"domain": ["IMACEC"]}},
-        }
-    monkeypatch.setattr(ag, "classify_question_with_history", fake_classify)
-    monkeypatch.setattr(ag, "build_intent_info", fake_build_intent_info)
+    classify_node = classify_mod.make_classify_node()
+    state = {"question": "hola", "session_id": "sess-2"}
+    result = classify_node(state)
 
-    state = {"question": "hola", "history": [], "session_id": "sess-2", "user_turn_id": 99}
-    ag.classify_node(state)
-
-    assert len(stub_store.calls) == 1
-    call = stub_store.calls[0]
-    assert call["session_id"] == "sess-2"
-    assert call["intent"] == "ask_data"
-    assert call["turn_id"] == 99
-    assert call["entities"] == {"domain": "IMACEC"}
-    assert call["intent_raw"] == {"intent": "ask_data", "source": "router"}
-    assert call["predict_raw"] == {"entities": {"domain": ["IMACEC"]}}
+    assert set(result.keys()) == {"classification"}
+    assert isinstance(result["classification"], ClassificationResult)
 
 
-def test_intent_node_uses_store_for_followup_inheritance(monkeypatch):
-    class StubStore:
-        def history(self, session_id, k=10):
-            return [
-                IntentRecord(
-                    intent="method",
-                    score=0.9,
-                    intent_raw={
-                        "routing": {
-                            "intent": {"label": "methodology"},
-                            "macro": {"label": 1},
-                            "context": {"label": "standalone"},
-                        }
-                    },
-                    predict_raw={
-                        "interpretation": {
-                            "entities_normalized": {
-                                "indicator": ["pib"],
-                                "seasonality": ["nsa"],
-                                "frequency": ["q"],
-                                "period": ["2025-10-01", "2025-12-31"],
-                            }
-                        }
-                    },
-                    turn_id=3,
-                )
-            ]
+def test_classify_node_degrades_to_none_when_api_fails(monkeypatch):
+    """classify_question falla → classification=None (el router rutea a ambiguous)."""
 
-    monkeypatch.setattr(ag, "_MEMORY", object(), raising=False)
-    monkeypatch.setattr(ag, "_INTENT_STORE", StubStore(), raising=False)
+    def fake_classify(question):
+        raise RuntimeError("intent-api caída")
 
-    classification = types.SimpleNamespace(
-        intent="value",
-        context="followup",
-        macro=0,
-        intent_raw={"routing": {"macro": {"label": 0}, "intent": {"label": "value"}, "context": {"label": "followup"}}},
-        predict_raw={
-            "interpretation": {
-                "entities": {},
-                "slot_tags": ["O", "O", "O", "O"],
-                "entities_normalized": {
-                    "indicator": ["imacec"],
-                    "seasonality": ["nsa"],
-                    "frequency": ["m"],
-                    "activity": [],
-                    "region": [],
-                    "investment": [],
-                    "period": ["2026-01-01", "2026-01-31"],
-                },
-            }
-        },
+    monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
+
+    classify_node = classify_mod.make_classify_node()
+    result = classify_node({"question": "hola"})
+
+    assert result == {"classification": None}
+
+
+def test_classify_node_leaves_normalized_empty_when_rules_fail(monkeypatch):
+    """classify_question OK pero resolve_entities falla.
+
+    Lo que de verdad importa: ``entities.normalized`` queda **vacío**, no a medio
+    cocinar. ``resolve_entities`` es atómica: si revienta, el nodo data ve un dict
+    vacío (detectable) en vez de uno con ``activity: []``, que sería indistinguible
+    de "el usuario no mencionó ninguna actividad". La clasificación sigue siendo
+    válida, así que el ruteo no se degrada.
+    """
+
+    def fake_classify(question):
+        return ClassificationResult()
+
+    def fake_resolve(classification):
+        raise RuntimeError("rules boom")
+
+    monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
+    monkeypatch.setattr(classify_mod, "resolve_entities", fake_resolve)
+
+    classify_node = classify_mod.make_classify_node()
+    result = classify_node({"question": "hola"})
+
+    assert isinstance(result["classification"], ClassificationResult)
+    assert result["classification"].series.entities.normalized == {}
+
+
+def test_router_node_routes_with_tree_scores(monkeypatch):
+    """El router de árbol lee router_scores (setfit 5 cabezas) y decide la ruta.
+
+    Reemplaza al antiguo test de herencia followup vía intent store: el
+    followup quedó pospuesto (fase 2) y el ruteo ahora es lectura pura de
+    los scores del clasificador.
+    """
+    for var in ("ROUTER_TAU_MACRO", "ROUTER_TAU_SCOPE", "ROUTER_TAU_TYPE"):
+        monkeypatch.delenv(var, raising=False)
+
+    classification = ClassificationResult(
+        routing=RoutingSignals(
+            macro=BinaryHeadPrediction(p_true=0.95),
+            scope=BinaryHeadPrediction(p_true=0.9),
+            data=BinaryHeadPrediction(p_true=0.1),
+            metodologia=BinaryHeadPrediction(p_true=0.85),
+            calendario=BinaryHeadPrediction(p_true=0.05),
+        ),
+        # El router consume el NER crudo: la clasificación llega sin
+        # normalizar (la normalización corre en el nodo data).
+        series=SeriesSignals(entities=EntitySignals(raw={"indicator": ["pib"]})),
     )
 
-    result = ag.intent_node(
+    # Nodo construido directo con su factory (sin deps): evita que
+    # ag.router_node dispare _ensure_backends() y exija Postgres/Redis reales.
+    router_node = router_mod.make_router_node()
+    result = router_node(
         {
-            "question": "puedes darme mas detalles",
-            "session_id": "sess-followup",
-            "user_turn_id": 5,
+            "question": "como se calcula el pib",
+            "session_id": "sess-tree",
             "classification": classification,
-            "entities": [],
         }
     )
 
-    assert result["route_decision"] == "rag"
-    assert result["intent"]["intent_cls"] == "method"
-    assert result["intent"]["macro_cls"] == 1
-    assert result["entities"][0]["indicator"] == "pib"
+    assert result == {"route_decision": "rag"}
+    assert router_mod.intent_label_for_route(result["route_decision"]) == "method"

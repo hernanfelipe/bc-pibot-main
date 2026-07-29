@@ -107,12 +107,11 @@ def _run_trace_silent(question: str) -> tuple[str, str]:
         graph = build_graph()
         state: dict[str, Any] = {
             "question": question,
-            "history": [],
-            "context": {"session_id": f"qa-batch-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S-%f')}"},
+            "session_id": f"qa-batch-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S-%f')}",
         }
         cfg = {
             "configurable": {
-                "thread_id": state["context"]["session_id"],
+                "thread_id": state["session_id"],
                 "checkpoint_ns": "memory",
             },
         }

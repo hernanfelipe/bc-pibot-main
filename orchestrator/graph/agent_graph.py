@@ -8,23 +8,19 @@ from typing import Any, Optional
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
 
-from orchestrator.classifier.classifier_agent import (
-    build_intent_info,
-    classify_question_with_history,
+from .backends import (
+    _safe_llm,
+    _safe_memory_adapter,
+    _safe_retriever,
 )
-from orchestrator.classifier.intent_store import IntentStoreBase
-
-from .backends import _safe_intent_store, _safe_llm, _safe_memory_adapter, _safe_retriever
 from .nodes import (
     make_classify_node,
     make_data_node,
     make_fallback_node,
     make_ingest_node,
-    make_intent_node,
     make_memory_node,
     make_rag_node,
     make_router_node,
-    make_scope_block_node,
 )
 from .state import (
     AgentState,
@@ -34,124 +30,106 @@ from .state import (
 
 logger = logging.getLogger(__name__)
 
+# Singletons de proceso; se inicializan una sola vez en `_ensure_backends()`.
 _MEMORY: Optional[Any] = None
-_RETRIEVER = None
 _RAG_LLM = None
 _FALLBACK_LLM = None
-_INTENT_STORE: Optional[IntentStoreBase] = None
 
 
 def _ensure_backends() -> None:
-    global _MEMORY, _RETRIEVER, _RAG_LLM, _FALLBACK_LLM, _INTENT_STORE
+    """Crea una sola vez los backends singleton (memoria, LLM RAG, LLM
+    fallback). Idempotente: cada uno se inicializa solo si sigue en
+    ``None``, así se puede llamar sin recrear conexiones."""
+    global _MEMORY, _RAG_LLM, _FALLBACK_LLM
     if _MEMORY is None:
         _MEMORY = _safe_memory_adapter()
-    if _RETRIEVER is None:
-        _RETRIEVER = _safe_retriever()
     if _RAG_LLM is None:
-        _RAG_LLM = _safe_llm(retriever=_RETRIEVER, mode="rag")
+        _RAG_LLM = _safe_llm(retriever=_safe_retriever(), mode="rag")
     if _FALLBACK_LLM is None:
         _FALLBACK_LLM = _safe_llm(retriever=None, mode="fallback")
-    if _INTENT_STORE is None:
-        _INTENT_STORE = _safe_intent_store()
+
+
+def _make_nodes() -> dict[str, Any]:
+    """Construye las closures de nodo con los backends singleton.
+
+    Única fuente de verdad del cableado nodo→dependencias: la comparten
+    ``build_graph`` y los wrappers de módulo para que no se desincronicen.
+    """
+    _ensure_backends()
+    return {
+        "ingest": make_ingest_node(_MEMORY),
+        "classify": make_classify_node(),
+        "router": make_router_node(),
+        "data": make_data_node(_MEMORY),
+        "rag": make_rag_node(_RAG_LLM),
+        "fallback": make_fallback_node(_FALLBACK_LLM),
+        "memory": make_memory_node(_MEMORY),
+    }
 
 
 def ingest_node(state: AgentState) -> AgentState:
-    node_fn = make_ingest_node(_MEMORY)
-    return node_fn(state)
+    return _make_nodes()["ingest"](state)
 
 
 def classify_node(state: AgentState) -> AgentState:
-    node_fn = make_classify_node(
-        _INTENT_STORE,
-        classify_question_with_history,
-        build_intent_info,
-    )
-    return node_fn(state)
-
-
-def intent_node(state: AgentState) -> AgentState:
-    node_fn = make_intent_node(_MEMORY, _INTENT_STORE)
-    return node_fn(state)
+    return _make_nodes()["classify"](state)
 
 
 def router_node(state: AgentState) -> AgentState:
-    node_fn = make_router_node()
-    return node_fn(state)
+    return _make_nodes()["router"](state)
 
 
 def data_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-    node_fn = make_data_node(_MEMORY)
-    return node_fn(state, writer=writer)
+    return _make_nodes()["data"](state, writer=writer)
 
 
 def rag_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-    node_fn = make_rag_node(_RAG_LLM)
-    return node_fn(state, writer=writer)
+    return _make_nodes()["rag"](state, writer=writer)
 
 
 def fallback_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-    node_fn = make_fallback_node(_FALLBACK_LLM)
-    return node_fn(state, writer=writer)
-
-
-def scope_block_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
-    node_fn = make_scope_block_node(_FALLBACK_LLM)
-    return node_fn(state, writer=writer)
+    return _make_nodes()["fallback"](state, writer=writer)
 
 
 def memory_node(state: AgentState) -> AgentState:
-    node_fn = make_memory_node(_MEMORY, _INTENT_STORE)
-    return node_fn(state)
+    return _make_nodes()["memory"](state)
+
+
+# Contrato de ruteo: decisión del router → nodo destino. Seis decisiones
+# sobre tres nodos: `rag`/`calendar` convergen en rag (el nodo deriva la
+# inyección del calendario de la propia decisión) y las tres rutas de
+# fallback convergen en el nodo unificado, que las usa para elegir su
+# prompt. Única fuente de verdad de las rutas válidas.
+_ROUTE_MAP = {
+    "data": "data",
+    "rag": "rag",
+    "calendar": "rag",
+    "chitchat": "fallback",
+    "econ_out_of_scope": "fallback",
+    "ambiguous": "fallback",
+}
 
 
 def _route_from_router(state: AgentState) -> str:
-    decision = str(state.get("route_decision") or "fallback").strip().lower()
-    if decision not in {"data", "rag", "fallback", "out_of_scope"}:
-        return "fallback"
-    return decision
+    decision = str(state.get("route_decision") or "ambiguous").strip().lower()
+    return decision if decision in _ROUTE_MAP else "ambiguous"
 
 
 def build_graph():
-    _ensure_backends()
+    nodes = _make_nodes()
     builder = StateGraph(AgentState)
+    for name, node_fn in nodes.items():
+        builder.add_node(name, node_fn)
 
-    ingest = make_ingest_node(_MEMORY)
-    classify = make_classify_node(
-        _INTENT_STORE,
-        classify_question_with_history,
-        build_intent_info,
-    )
-    intent = make_intent_node(_MEMORY, _INTENT_STORE)
-    router = make_router_node()
-    data = make_data_node(_MEMORY)
-    rag = make_rag_node(_RAG_LLM)
-    fallback = make_fallback_node(_FALLBACK_LLM)
-    scope_block = make_scope_block_node(_FALLBACK_LLM)
-    memory = make_memory_node(_MEMORY, _INTENT_STORE)
-
-    builder.add_node("ingest", ingest)
-    builder.add_node("classify", classify)
-    builder.add_node("intent", intent)
-    builder.add_node("router", router)
-    builder.add_node("data", data)
-    builder.add_node("rag", rag)
-    builder.add_node("fallback", fallback)
-    builder.add_node("scope_block", scope_block)
-    builder.add_node("memory", memory)
-
+    # Camino fijo: cada turno pasa por ingest → classify → router.
     builder.add_edge(START, "ingest")
     builder.add_edge("ingest", "classify")
-    builder.add_edge("classify", "intent")
-    builder.add_edge("intent", "router")
-    builder.add_conditional_edges(
-        "router",
-        _route_from_router,
-        {"data": "data", "rag": "rag", "fallback": "fallback", "out_of_scope": "scope_block"},
-    )
-    builder.add_edge("data", "memory")
-    builder.add_edge("rag", "memory")
-    builder.add_edge("fallback", "memory")
-    builder.add_edge("scope_block", "memory")
+    builder.add_edge("classify", "router")
+    # Ver `_ROUTE_MAP`: `fallback` y `out_of_scope` convergen en el mismo nodo.
+    builder.add_conditional_edges("router", _route_from_router, _ROUTE_MAP)
+    # Toda rama de respuesta converge en memory antes de terminar.
+    for branch in ("data", "rag", "fallback"):
+        builder.add_edge(branch, "memory")
     builder.add_edge("memory", END)
 
     checkpointer = getattr(_MEMORY, "saver", None)

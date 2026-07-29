@@ -36,4 +36,3 @@ data:
   OPENAI_EMBEDDINGS_MODEL: "text-embedding-3-large"
   PG_DSN: "postgresql://postgres:postgres@pibot-postgres:5432/pibot"
   REDIS_URL: "redis://default:${REDIS_PASS}@pibot-redis:6379/0"
-  RUN_MAIN_LOG: "true"

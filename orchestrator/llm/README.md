@@ -12,8 +12,10 @@ cambios de backend.
   citas), instrucciones adicionales para PIB/IMACEC y toggles para prompts extendidos.
 
 ## Responsabilidades
-- Normalizar contexto: combina `intent_info`, metadata almacenada en memoria, clasificación, follow-ups pendientes y
-  contexto RAG antes de llamar al modelo.
+- Normalizar contexto: combina las señales explícitas que le pasa el nodo rag (`intent_label` y
+  `calendar_intent`, ambos derivados de `route_decision`; `entities` desde
+  `classification.series.entities.normalized`), el historial conversacional y el contexto RAG
+  antes de llamar al modelo.
 - RAG opt-in: cuando se le entrega un retriever, el adapter decide los filtros (`topic`, `sector` o
   `seasonality`) y limita el tamaño del contexto (`RAG_CONTEXT_MAX_CHARS`).
 - Streaming: `LLMAdapter.stream` produce chunks respetando SSE y marca cada pedazo con

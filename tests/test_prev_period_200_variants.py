@@ -4,7 +4,6 @@
 Cada variante se asocia a un escenario con expectativas claras sobre:
   - calc_mode_cls final (post reglas de negocio)
   - seasonality_ent final
-  - intent override (solo escenarios B)
   - frequency esperada por indicador (m para imacec, q para pib, a anuales)
 
 Los casos están construidos para evitar palabras-gatillo de yoy
@@ -19,14 +18,7 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from orchestrator.data._business_rules import (
-    ResolvedEntities,
-    apply_business_rules,
-)
-from orchestrator.graph.nodes.ingest import (
-    _is_value_desestacionalizado,
-    _normalize_intent_label,
-)
+from orchestrator.rules import ResolvedEntities, apply_business_rules
 
 
 # ---------------------------------------------------------------------------
@@ -137,9 +129,10 @@ GRP_PERIODO_ANTERIOR_PIB = _gen(
 
 
 # ---------------------------------------------------------------------------
-# Grupo E: 'valor desestacionalizado' (intent override de Capa B)
-# Las preguntas que el clasificador suele etiquetar como 'methodology' por la
-# baja confianza (ver log run_detail_20260425, t=21:35:40).
+# Grupo E: 'valor desestacionalizado del X'
+# El ruteo de estas preguntas a DATA hoy lo decide la cabeza `data` del
+# clasificador setfit (árbol del router); acá solo se valida que, ya en el
+# nodo data, las reglas de negocio las resuelvan a prev_period + sa.
 # ---------------------------------------------------------------------------
 
 GRP_VALUE_DESEST_OVERRIDE = [
@@ -320,17 +313,8 @@ def test_prev_period_cases_resolve_to_prev_period(question: str, indicator: str,
 
 
 @pytest.mark.parametrize("question", ALL_VALUE_DESEST_OVERRIDE)
-def test_value_desestacionalizado_intent_override_detected(question: str):
-    """Las preguntas tipo 'valor desestacionalizado del X' deben ser detectadas
-    por el override de intent (Capa B) → reruteo a data."""
-    assert _is_value_desestacionalizado(question), (
-        f"q={question!r} no fue detectada por _is_value_desestacionalizado"
-    )
-
-
-@pytest.mark.parametrize("question", ALL_VALUE_DESEST_OVERRIDE)
 def test_value_desestacionalizado_resolves_prev_period(question: str):
-    """Tras override de intent + reglas de negocio, estos casos resuelven
+    """Tras las reglas de negocio, estos casos resuelven
     a calc_mode='prev_period' y seasonality='sa'."""
     indicator = _infer_indicator(question)
     freq = "m" if indicator == "imacec" else "q"
@@ -386,24 +370,3 @@ def test_nivel_nsa_control_no_changes(question: str):
         f"q={question!r} → calc_mode pasó a prev_period sin justificación"
     )
     assert ent.seasonality_ent == "nsa"
-
-
-# ---------------------------------------------------------------------------
-# Tests de control sobre helpers de Capa B
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("question,expected", [
-    ("cual es el valor desestacionalizado del imacec", True),
-    ("cuál es el valor desestacionalizado del pib", True),
-    ("dame el dato desestacionalizado del imacec", True),
-    ("cifra desestacionalizada del imacec", True),  # 'cifra' es verbo de pedido
-    ("qué es el imacec desestacionalizado", False),  # methodology genuino
-    ("cómo se calcula el imacec desestacionalizado", False),
-    ("metodología del imacec desestacionalizado", False),
-    ("cual es la variación del imacec respecto al periodo anterior", False),
-    ("variación interanual del pib", False),
-])
-def test_is_value_desestacionalizado_helper(question: str, expected: bool):
-    assert _is_value_desestacionalizado(question) is expected, (
-        f"q={question!r}"
-    )

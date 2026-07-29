@@ -12,7 +12,7 @@ import re
 from typing import Dict, List, Optional
 from difflib import SequenceMatcher
 
-from orchestrator.normalizer._vocab import GENERIC_INDICATOR_TERMS
+from orchestrator.normalizer._vocab import EXPLICIT_INDICATOR_TERMS
 
 
 # ─── Normalización de texto ────────────────────────────────────────────────────
@@ -106,17 +106,18 @@ def best_vocab_key(
 # ─── Helpers de clasificación ──────────────────────────────────────────────────
 
 def is_generic_indicator(value: Optional[str]) -> bool:
-    """``True`` si *value* es vacío o no representa explícitamente IMACEC/PIB."""
+    """``True`` si *value* es vacío o no representa explícitamente IMACEC/PIB.
+
+    Genérico se define por **descarte**: si el span no matchea de forma
+    inequívoca ningún indicador conocido (``EXPLICIT_INDICATOR_TERMS``, con un
+    umbral más estricto que el de la traducción), se considera genérico — "la
+    economía", "el banco central" — y el indicador lo infiere la capa de reglas.
+    """
     if not value:
         return True
 
     norm = normalize_text(value)
-
-    # Únicos indicadores explícitos soportados por el flujo actual.
-    if fuzzy_match(norm, ["imacec"], threshold=0.72):
-        return False
-    if fuzzy_match(norm, ["pib", "producto interno bruto"], threshold=0.72):
-        return False
-
-    # Cualquier otro valor se considera genérico para forzar inferencia.
-    return True
+    return not any(
+        fuzzy_match(norm, terms, threshold=0.72)
+        for terms in EXPLICIT_INDICATOR_TERMS.values()
+    )

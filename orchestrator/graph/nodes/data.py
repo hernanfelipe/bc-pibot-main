@@ -1,7 +1,11 @@
 """Nodo DATA del grafo PIBot — orquesta la obtención de datos económicos.
 
 Flujo principal (``data_node``):
-    1. Extrae entidades y clasificación del estado del grafo.
+    1. Extrae las entidades del estado del grafo. Llegan ya normalizadas: el
+       nodo classify invoca ``rules.resolve_entities`` justo después de
+       clasificar, así que este nodo NO normaliza — solo lee
+       ``series.entities.normalized``. Si esa fase falló, ese dict llega **vacío**
+       (nunca a medio cocinar), y los fallbacks de acá lo manejan.
     2. Aplica las reglas de negocio (``_business_rules``).
     3. Busca el payload en data_store con ``search_output_payloads``.
     4. Envía question + observations (payload completo) al response.
@@ -16,12 +20,12 @@ from typing import Any, Dict, List, Optional
 
 from langgraph.types import StreamWriter
 
+from orchestrator.classifier.models import SeriesSignals
 from orchestrator.data.response import handle_no_series, stream_data_response
-from ..state import AgentState, _clone_entities, _emit_stream_chunk
+from ..state import AgentState, _emit_stream_chunk
 from orchestrator.data._helpers import coerce_period, first_non_empty
-from orchestrator.data._business_rules import ResolvedEntities, apply_business_rules
+from orchestrator.rules import ResolvedEntities, apply_business_rules
 from orchestrator.data.catalog_data_search import search_output_payloads
-from orchestrator.normalizer.routing_utils import INTENT_CONFIDENCE_THRESHOLD
 from orchestrator.utils.component_normalizer import normalize_component
 
 logger = logging.getLogger(__name__)
@@ -46,7 +50,7 @@ def _extract_entities_from_state(
     List[Dict[str, Any]],       # entities
     ResolvedEntities,            # ent (mutable, pre-reglas)
 ]:
-    """Extrae y normaliza las entidades desde el estado del grafo."""
+    """Extrae las entidades (ya normalizadas por classify) desde el estado del grafo."""
 
     def _unwrap_first_value(value: Any) -> Any:
         current = value
@@ -65,51 +69,41 @@ def _extract_entities_from_state(
         text = str(raw).strip()
         return text or None
 
-    def _coerce_class_label(value: Any, *, apply_threshold: bool = True) -> Optional[str]:
-        if value is None:
-            return None
-        if isinstance(value, dict):
-            if apply_threshold:
-                conf_raw = value.get("confidence")
-                if conf_raw is not None:
-                    try:
-                        if float(conf_raw) < INTENT_CONFIDENCE_THRESHOLD:
-                            return "none"
-                    except (TypeError, ValueError):
-                        pass
-            lbl = value.get("label")
-            return str(lbl).strip().lower() if lbl is not None else None
-        text = str(value).strip().lower()
-        return text or None
-
     question = state.get("question", "")
-    entities_state = _clone_entities(state.get("entities"))
 
     classification = state.get("classification")
+    # Sin clasificación (fallback del grafo), heads vacíos: los labels salen en
+    # None y las reglas de abajo los tratan como "sin señal".
+    series = (getattr(classification, "series", None) if classification else None) or SeriesSignals()
+
+    # La clasificación ya llega normalizada: el nodo classify invoca
+    # resolve_entities justo después de clasificar. Aquí solo se lee
+    # series.entities.normalized (y series.req_form ya coercionado).
+
     predict_raw = getattr(classification, "predict_raw", None) if classification else None
     predict_raw = predict_raw if isinstance(predict_raw, dict) else {}
 
-    calc_mode_cls = _coerce_class_label(getattr(classification, "calc_mode", None), apply_threshold=False)
-    activity_cls = _coerce_class_label(getattr(classification, "activity", None), apply_threshold=True)
-    region_cls = _coerce_class_label(getattr(classification, "region", None), apply_threshold=True)
-    investment_cls = _coerce_class_label(getattr(classification, "investment", None), apply_threshold=True)
-    req_form_cls = _coerce_class_label(getattr(classification, "req_form", None), apply_threshold=False)
-    # ``intent`` head del clasificador: campo plano (str), no dict. Se usa en
-    # response.py para detectar consultas de NIVEL ("value") de forma semántica
-    # en lugar de depender solo de regex sobre el texto crudo.
-    intent_cls_raw = getattr(classification, "intent", None) if classification else None
-    intent_cls = str(intent_cls_raw).strip().lower() if intent_cls_raw else None
+    # Los labels predichos se respetan tal cual: la confianza del head no se
+    # consulta (queda en la clasificación solo como trazabilidad).
+    calc_mode_cls = series.calc_mode.label
+    activity_cls = series.activity.label
+    region_cls = series.region.label
+    investment_cls = series.investment.label
+    req_form_cls = series.req_form.label
 
-    classification_entities = getattr(classification, "entities", None) or {}
-    normalized_from_classification = getattr(classification, "normalized", None) or {}
+    entity_signals = getattr(series, "entities", None)
+    classification_entities = getattr(entity_signals, "raw", None) or {}
+    normalized_from_classification = getattr(entity_signals, "normalized", None) or {}
 
-    entities: List[Dict[str, Any]]
-    if isinstance(classification_entities, dict):
-        entities = [dict(classification_entities)]
-    else:
-        entities = entities_state
+    # Spans NER crudos del turno, solo para los fallbacks conservadores de
+    # este nodo (p. ej. handle_no_series) — no viajan por el estado.
+    entities: List[Dict[str, Any]] = (
+        [dict(classification_entities)] if isinstance(classification_entities, dict) else []
+    )
 
-    # Priorizar entities_normalized del predict_raw (follow-up)
+    # Priorizar entities_normalized del predict_raw. Tras resolve_entities
+    # ambas fuentes coinciden; la prioridad cubre el caso en que la normalización
+    # local falló y la API trajo su propio entities_normalized (follow-up).
     interpretation_root = predict_raw.get("interpretation")
     if not isinstance(interpretation_root, dict):
         interpretation_root = predict_raw
@@ -129,7 +123,7 @@ def _extract_entities_from_state(
     normalized_source = (
         "predict_raw.interpretation.entities_normalized"
         if normalized_from_predict
-        else "classification.normalized"
+        else "classification.series.entities.normalized"
     )
     logger.info("[DATA_NODE] normalized_entities source=%s data=%s", normalized_source, normalized)
 
@@ -151,7 +145,6 @@ def _extract_entities_from_state(
         region_cls=region_cls,
         investment_cls=investment_cls,
         req_form_cls=req_form_cls,
-        intent_cls=intent_cls,
         question=question,
     )
 
@@ -162,12 +155,6 @@ def _extract_entities_from_state(
             _get_activity_from_dict(interpretation_root.get("entities"))
             or _get_activity_from_dict(classification_entities)
         )
-        if raw_activity is None:
-            for item in entities_state:
-                raw_activity = _get_activity_from_dict(item)
-                if raw_activity:
-                    break
-
         if raw_activity:
             ent.activity_ent = normalize_component(raw_activity)
             logger.info(
@@ -230,6 +217,16 @@ def _build_search_kwargs(ent: ResolvedEntities) -> Dict[str, Any]:
     if ent.hist is not None:
         kwargs["hist"] = ent.hist
 
+    # Overrides del filtro de catálogo (CAT19 per cápita, CAT20 ahorro externo):
+    # los decide y traza el pipeline de reglas (rules/catalog_overrides.py);
+    # acá solo se aplican sobre los kwargs ya construidos.
+    if ent.has_activity_override is not None:
+        kwargs["has_activity"] = ent.has_activity_override
+    if ent.has_investment_override is not None:
+        kwargs["has_investment"] = ent.has_investment_override
+    if ent.drop_price_filter:
+        kwargs.pop("price", None)
+
     return kwargs
 
 
@@ -245,6 +242,28 @@ def _filter_series_by_entities(
     series = observations.get("series") or []
     if not isinstance(series, list) or not series:
         return observations
+
+    # Filtro por región (selector fuerte, declarativo). Cuando un mismo payload
+    # agrupa una serie por región (cuadro multi-región, p.ej. "PIB per cápita por
+    # región"), nos quedamos solo con la serie de la región solicitada usando el
+    # `classification_series.region` ya presente en el data_store — así el
+    # target_series y la URL/idSerie apuntan a la región correcta. En cuadros de
+    # una sola región (region a nivel de cuadro) las series no declaran region y
+    # este filtro no aplica, por lo que no se pierde nada.
+    region = str(ent.region_ent or "").strip().lower()
+    if region:
+        region_series = [
+            s for s in series
+            if str((s.get("classification_series") or {}).get("region") or "").strip().lower() == region
+        ]
+        if region_series and len(region_series) != len(series):
+            observations = dict(observations)
+            observations["series"] = region_series
+            series = region_series
+            logger.info(
+                "[DATA_NODE] series filtered by region=%s kept=%d total=%d",
+                region, len(region_series), len(observations.get("series", [])),
+            )
 
     constraints: Dict[str, str] = {}
     price = str(ent.price or "").strip().lower()
@@ -340,7 +359,7 @@ def make_data_node(memory_adapter: Any):
         logger.info("[DATA_NODE] search_output_payloads found %d matches", len(matches))
 
         if not matches:
-            return handle_no_series(
+            result = handle_no_series(
                 question=question,
                 entities=entities,
                 ent=ent,
@@ -348,6 +367,9 @@ def make_data_node(memory_adapter: Any):
                 emit_fn=_emit_stream_chunk,
                 first_non_empty_fn=first_non_empty,
             )
+            result.pop("entities", None)
+            result.pop("data_classification", None)
+            return result
 
         # El payload completo del data_store ES las observations
         observations = matches[0]["payload"]
@@ -381,27 +403,14 @@ def make_data_node(memory_adapter: Any):
                 collected.append(fallback)
                 _emit_stream_chunk(fallback, writer)
 
-        pv = ent.period_ent or []
-        rf = str(ent.req_form_cls or "").strip().lower()
-
-        # Extraer serie objetivo del payload para el retorno
+        # Traza de la serie resuelta (el resto —entidades post-reglas con
+        # applied_rules— ya se logueó arriba; `_url_debug` lo captura QA
+        # instrumentando `stream_data_response`).
         store_series = observations.get("series") or []
         target_id = store_series[0].get("series_id") if store_series else None
+        logger.info("[DATA_NODE] target_series=%s source_url=%s", target_id, source_url)
 
-        data_classification = dict(ent_dict)
-        url_debug = payload.get("_url_debug")
-        if isinstance(url_debug, dict):
-            data_classification["__url_debug"] = url_debug
-
-        return {
-            "output": "".join(collected),
-            "entities": entities,
-            "parsed_point": str(pv[-1]) if (rf != "range" and pv) else None,
-            "parsed_range": (str(pv[0]), str(pv[-1])) if pv else None,
-            "series": target_id,
-            "data_classification": data_classification,
-            "url_debug": payload.get("_url_debug"),
-        }
+        return {"output": "".join(collected)}
 
     return data_node
 

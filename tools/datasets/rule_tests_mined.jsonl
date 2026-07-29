@@ -1,0 +1,170 @@
+{"text": "cuanto crecio la mineria en el imacec", "extractor": "resolved_entities", "source": "tests/test_imacec_serie_selection.py", "test": "test_rule07_imacec_respects_explicit_activity", "inputs": {"indicator_ent": "imacec", "activity_ent": "mineria", "calc_mode_cls": "original"}, "expected": {"activity_ent": "mineria"}}
+{"text": "quien es la presidenta del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "Quien es la presidenta del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cual es el valor del dolar observado", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "Cuál es el valor del dólar observado", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "Quienes son los consejeros del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "quiénes son los consejeros del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "Cual es el valor de tipos de cambio nominal", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el tipo de cambio nominal hoy", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "Cual es el valor de las paridades", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuáles son las paridades", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "Cuales son las divisiones del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuáles son las divisiones del banco central de chile", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "Quien es Hernán Fernandez", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "quién es Hernán Fernández", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es la TPM actual", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es la tasa de política monetaria", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el IPC de marzo", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuánto es la inflación", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el valor de la UF", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el valor de la UTM", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuánto vale el euro hoy", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuánto vale el yuan", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuánto vale el yen", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "precio del bitcoin", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "qué es una criptomoneda", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el horario del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "dónde queda el banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "quién dirige el banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el correo del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "qué hace el banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuántos empleados tiene el banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el sueldo del presidente del banco central", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "qué opina el banco central del gobierno", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es la receta del pastel de choclo", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "quién ganó el partido de Chile", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "qué tiempo hará mañana", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "recomiéndame un libro", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "qué hora es", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cómo te llamas", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "hola, cómo estás", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "ayúdame con un código en python", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "OUT_OF_SCOPE_QUESTIONS", "expected": {"scope": "out_of_scope"}, "heads": ["scope"]}
+{"text": "cuál es el PIB de Chile en 2024", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuánto creció el PIB el último trimestre", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "PIB del 4to trimestre de 2025", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "variación trimestral del PIB", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "variación interanual del PIB", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "PIB desestacionalizado del 3er trimestre", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "PIB regional de Antofagasta", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "PIB anual 2023", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "valor del producto interno bruto", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuál es el PIB nominal", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "PIB a precios corrientes", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "PIB a precios encadenados", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuál es el IMACEC más reciente", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "IMACEC de marzo 2026", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "variación mensual del IMACEC", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "variación interanual del IMACEC", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "IMACEC desestacionalizado", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "IMACEC minero", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "IMACEC no minero", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "IMACEC de servicios", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "IMACEC de bienes", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuentas nacionales del 2024", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuenta nacional trimestral", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuándo se publica el próximo IMACEC", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuándo sale el PIB del 1er trimestre", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "calendario de publicaciones", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "próxima publicación del IMACEC", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "fecha de publicación del PIB", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cómo se calcula el PIB encadenado", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "qué es el PIB desestacionalizado", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "metodología del IMACEC", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "qué significa serie desestacionalizada del PIB", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "contribución de la minería al PIB", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "cuánto pesa el consumo en el PIB", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "participación del sector servicios en el PIB", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "PIB de 1985", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "IMACEC histórico de 1990", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "IN_SCOPE_QUESTIONS", "expected": {"scope": "in_scope"}, "heads": ["scope"]}
+{"text": "y desestacionalizado", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "¿y en 2024?", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "¿y desestacionalizado?", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "¿y en Antofagasta?", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "y la variación trimestral", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "y el último valor", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "y respecto al período anterior", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "y en términos nominales", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "muéstralo a precios corrientes", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "ahora con la serie original", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "muéstrame el rango 2020 a 2024", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "y por sector", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "y por región", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "y en encadenado", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "ahora con datos del 4to trimestre", "extractor": "string_list", "source": "tests/test_out_of_scope_gate.py", "var": "FOLLOWUP_QUESTIONS", "expected": {"context": "followup"}, "heads": ["context"]}
+{"text": "cual es el valor desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cuál es el valor desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cual es el valor desestacionalizado del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cuál es el valor desestacionalizado del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cuanto es el valor desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "dame el valor desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "muéstrame el valor desestacionalizado del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "necesito el valor desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "quiero el valor desestacionalizado del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cual fue el valor desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cuanto es el imacec desestacionalizado en valor", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "el valor desestacionalizado del imacec actual", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "valor desestacionalizado imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "valor desestacionalizado pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cual es el dato desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cual es el nivel desestacionalizado del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cual es la cifra desestacionalizada del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "dame la cifra desestacionalizada del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cuanto es el nivel desestacionalizado del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cual es el valor sin estacionalidad del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_VALUE_DESEST_OVERRIDE"}
+{"text": "cual es la variación interanual del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "cual es la variación interanual del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "cuál fue la variación del imacec respecto al año anterior", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "cuál fue la variación del pib respecto al mismo período del año anterior", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "variación anual del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "variación anual del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "imacec respecto al mismo mes del año anterior", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "pib respecto al mismo trimestre del año anterior", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "variación 12 meses del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "imacec a doce meses", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "cuál es la variación interanual del imacec en marzo", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "cuál es la variación interanual del pib en el segundo trimestre", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "imacec respecto al año anterior", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "pib respecto al año anterior", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "variación anual del pib en 2024", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "imacec respecto al mismo mes del año pasado", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "pib respecto al mismo trimestre del año pasado", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "variación 12 meses del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "imacec doce meses", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "pib a doce meses", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_YOY_CONTROL"}
+{"text": "cual es el valor del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cual es el valor del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cuanto es el pib en 2024", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cuanto fue el imacec en 2023", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "dame el imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "dame el pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "imacec actual", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "pib actual", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "imacec 2025", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "pib 2025", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cual fue el imacec en enero", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cual fue el pib en el primer trimestre", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cuanto fue el imacec el mes pasado", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "muéstrame el imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "muéstrame el pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "necesito el imacec actual", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "necesito el pib actual", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "valor del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "valor del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "imacec del último mes", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "pib del último trimestre", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cuanto asciende el pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cuanto asciende el imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "dame la cifra del pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "dame el dato del imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cual es el imacec", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cual es el pib", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "imacec del mes", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "pib del trimestre", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "imacec en el mes pasado", "extractor": "string_list", "source": "tests/test_prev_period_200_variants.py", "var": "GRP_NIVEL_NSA_CONTROL"}
+{"text": "cual es la participacion de la inversion en chile", "extractor": "resolved_entities", "source": "tests/test_rule10_participaciones.py", "test": "test_path1_clasificador_share_inversion_general", "inputs": {"calc_mode_cls": "share", "investment_cls": "general", "indicator_ent": null}, "expected": {"calc_mode_cls": "share", "frequency_ent": "a", "price_ent": "co", "investment_cls": "general"}, "heads": ["calc_mode", "frequency", "price", "investment"]}
+{"text": "cuanto pesa la inversion en chile", "extractor": "resolved_entities", "source": "tests/test_rule10_participaciones.py", "test": "test_path1_clasificador_share_investment_none_se_fuerza_general", "inputs": {"calc_mode_cls": "share", "investment_cls": "none", "indicator_ent": null}, "expected": {"frequency_ent": "a", "price_ent": "co", "investment_cls": "general"}, "heads": ["frequency", "price", "investment"]}
+{"text": "cual es la participacion del consumo en el pib", "extractor": "resolved_entities", "source": "tests/test_rule10_participaciones.py", "test": "test_path1_clasificador_share_indicador_pib_explicito", "inputs": {"calc_mode_cls": "share", "investment_cls": "general", "indicator_ent": "pib"}, "expected": {"frequency_ent": "a", "price_ent": "co"}, "heads": ["frequency", "price"]}
+{"text": "cual es la proporcion del consumo en el producto interno", "extractor": "resolved_entities", "source": "tests/test_rule10_participaciones.py", "test": "test_path1_sin_regex_pero_share_en_clasificador", "inputs": {"calc_mode_cls": "share", "investment_cls": "none", "indicator_ent": null}, "expected": {"frequency_ent": "a", "price_ent": "co"}, "heads": ["frequency", "price"]}
+{"text": "cuánto pesa el consumo en el PIB", "extractor": "resolved_entities", "source": "tests/test_rule10_participaciones.py", "test": "test_path2_cuanto_pesa_consumo_pib", "inputs": {"calc_mode_cls": "original", "investment_cls": "general", "indicator_ent": "pib"}, "expected": {"calc_mode_cls": "share", "frequency_ent": "a", "price_ent": "co"}, "heads": ["calc_mode", "frequency", "price"]}
+{"text": "qué porcentaje representa la inversión en el PIB", "extractor": "resolved_entities", "source": "tests/test_rule10_participaciones.py", "test": "test_path2_que_porcentaje_inversion", "inputs": {"calc_mode_cls": "yoy", "investment_cls": "specific", "investment_ent": "formacion_capital", "indicator_ent": null}, "expected": {"calc_mode_cls": "share", "frequency_ent": "a"}, "heads": ["calc_mode", "frequency"]}

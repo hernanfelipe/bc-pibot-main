@@ -27,6 +27,7 @@ import os
 import re
 import time
 from dataclasses import asdict
+from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from langgraph.types import StreamWriter
@@ -63,15 +64,20 @@ from orchestrator.data._instructions import (
     _build_specific_contribution_directness_instruction,
     _build_special_query_mapping_instruction,
     _build_value_no_rescale_instruction,
+    _humanize_activity_label,
+    _is_historical_pib_range,
+    _is_level_only_query,
     _is_participation_cuadro,
     _is_participation_level_query,
     _is_specific_contribution_query,
 )
+from orchestrator.data._helpers import build_target_series_url
 from orchestrator.data._prefetch import (
     _build_level_prefetch_messages,
     _build_share_prefetch_messages,
+    _pick_level_target_series,
 )
-from orchestrator.data._prompt import _build_initial_messages
+from orchestrator.data._prompt import SYSTEM_PROMPT, _build_initial_messages
 from orchestrator.data._tools import (
     TOOLS,
     _sanitize_contribution_tool_result,
@@ -289,9 +295,6 @@ def handle_no_series(
     return {
         "output": text,
         "entities": entities,
-        "parsed_point": None,
-        "parsed_range": None,
-        "series": None,
         "data_classification": asdict(ent),
     }
 
@@ -368,8 +371,14 @@ def stream_data_response(
     effective_calc_mode = calc_mode_ctx
     if _is_participation_level_query(question, observations):
         effective_calc_mode = "share"
+    # En consultas del PRIMER dato (date_direction='earliest') NO se inyecta la
+    # instrucción genérica de métrica: su redacción de ejemplo ancla al "período
+    # analizado" reciente y compite con la regla de dato más antiguo, provocando
+    # que el LLM derive al último período (bug IMACEC desest. / PIB trimestral).
+    # La instrucción earliest ya define su propia métrica (pct/yoy) y período.
+    is_earliest_ctx = str(entities_ctx.get("date_direction") or "").strip().lower() == "earliest"
     strict_priority_instruction = _build_metric_priority_instruction(effective_calc_mode)
-    if strict_priority_instruction and not is_specific_contribution_query:
+    if strict_priority_instruction and not is_specific_contribution_query and not is_earliest_ctx:
         messages.append({"role": "system", "content": strict_priority_instruction})
     seasonality_strict_instruction = _build_seasonality_strict_instruction(
         entities_ctx=entities_ctx,

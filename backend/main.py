@@ -1,4 +1,4 @@
-"""
+﻿"""
 backend/main.py
 ---------------
 FastAPI entrypoint for PIBot backend.
@@ -51,7 +51,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── User Feedback router ──
+# â”€â”€ User Feedback router â”€â”€
 from usrfb import feedback_router  # noqa: E402
 app.include_router(feedback_router)
 
@@ -66,7 +66,7 @@ def _get_graph():
     return _graph
 
 
-# ── Request / Response models ──────────────────────────────────────────
+# â”€â”€ Request / Response models â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 class ChatMessage(BaseModel):
@@ -80,7 +80,7 @@ class ChatRequest(BaseModel):
     conversation_history: Optional[List[ChatMessage]] = None
 
 
-# ── Endpoints ──────────────────────────────────────────────────────────
+# â”€â”€ Endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 @app.get("/api/health")
@@ -95,9 +95,9 @@ async def chat_stream(request: ChatRequest):
     Returns Server-Sent Events (SSE) with incremental text chunks.
     
     Event types:
-      - data: {"type": "chunk", "content": "..."}  — partial text
-      - data: {"type": "done", "content": "..."}   — full final response
-      - data: {"type": "error", "content": "..."}  — error message
+      - data: {"type": "chunk", "content": "..."}  â€” partial text
+      - data: {"type": "done", "content": "..."}   â€” full final response
+      - data: {"type": "error", "content": "..."}  â€” error message
     """
     import json
 
@@ -110,7 +110,6 @@ async def chat_stream(request: ChatRequest):
         "question": request.message,
         "session_id": session_id,
         "conversation_history": history,
-        "context": {},
     }
 
     async def event_generator():
@@ -203,7 +202,6 @@ async def chat_invoke(request: ChatRequest):
         "question": request.message,
         "session_id": session_id,
         "conversation_history": history,
-        "context": {},
     }
 
     try:

@@ -9,7 +9,7 @@ y del log logs/run_detail_20260504.log.
 """
 
 import pytest
-from rules.post_classifier import ResolvedEntities, Rule10_Participaciones
+from orchestrator.rules import ResolvedEntities, Rule10_Participaciones
 
 
 # ---------------------------------------------------------------------------

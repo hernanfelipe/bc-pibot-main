@@ -29,9 +29,8 @@ except Exception:
     AIMessage = None
     LANGCHAIN_AVAILABLE = False
 
-# Tipos y prompts inline
-from typing import Literal
-GuardrailMode = Literal["rag", "fallback"]
+# Prompt del sistema: fuente única en orchestrator/llm/system_prompt.py
+from .system_prompt import GuardrailMode, build_system_message
 
 
 def _chunk_logs_enabled() -> bool:
@@ -58,17 +57,6 @@ def _safe_no_evidence_reply() -> str:
         "Si quieres, puedo intentar con otra formulación de la pregunta o con más contexto específico."
     )
 
-
-_CALENDAR_KEYWORDS = re.compile(
-    r"\bcalendario\b|"
-    r"cu[aá]ndo\s+se\s+publica|"
-    r"cu[aá]ndo\s+sale|"
-    r"cu[aá]ndo\s+publican|"
-    r"pr[oó]xim[oa]\s+publicaci[oó]n|"
-    r"fecha.*publicaci[oó]n|"
-    r"pr[oó]xim[oa]\s+(imacec|pib|cuentas\s+nacionales)",
-    re.IGNORECASE,
-)
 
 CALENDAR_URL = (
     "https://www.bcentral.cl/calendario-estadistico?"
@@ -134,36 +122,6 @@ def _build_calendar_text() -> str:
         "NUNCA uses la URL https://www.bcentral.cl/web/banco-central/areas/estadisticas/calendario-de-publicaciones",
     ]
     return "".join(lines)
-
-
-def _is_calendar_question(question: str) -> bool:
-    """Detect if the user is asking about publication dates / calendar."""
-    return bool(_CALENDAR_KEYWORDS.search(question))
-
-
-def _build_system_prompt(mode: GuardrailMode = "rag") -> str:
-    """Construye el prompt del sistema basado en el modo."""
-    base = """Eres el asistente económico del Banco Central de Chile (PIBot).
-Respondes SIEMPRE en español.
-
-Ayudas con consultas sobre indicadores económicos chilenos (IMACEC, PIB).
-- Responde de forma clara y concisa
-- Usa los datos proporcionados cuando estén disponibles
-- Si no tienes información, indícalo claramente
-- No inventes datos numéricos
-- No afirmes hechos que no estén explícitamente en el contexto recuperado
-- Si no hay evidencia suficiente, declara incertidumbre en vez de completar vacíos"""
-    
-    if mode == "rag":
-        return base + (
-            "\n\nMODO RAG: Usa el contexto de documentos recuperados para responder consultas metodológicas."
-            "\nPROHIBICIONES ABSOLUTAS EN RESPUESTAS METODOLÓGICAS:"
-            "\n- NO incluyas frases de ofrecimiento o invitación como: 'Si quieres te lo explico con un ejemplo',"
-            " '¿Te gustaría que profundice?', 'Puedo explicarlo de otra forma', '¿Quieres más detalles?',"
-            " 'Si deseas más información', 'También te lo puedo explicar', o variantes similares."
-            "\n- Responde directamente con la información disponible. No ofrezcas ampliar ni reformular."
-        )
-    return base + "\n\nMODO FALLBACK: Responde basándote en tu conocimiento general sobre economía chilena."
 
 
 def _first_entity_value(entity: Any) -> str:
@@ -280,35 +238,35 @@ class LLMAdapter:
     def rag_context_is_sufficient(self) -> bool:
         return bool(self._rag_context_sufficient)
 
-    def _build_messages(self, question: str, history: List[Dict[str, str]], intent_info: Optional[Dict[str, Any]]):
+    def _build_messages(
+        self,
+        question: str,
+        history: List[Dict[str, str]],
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ):
+        """Arma los mensajes del chat desde señales explícitas del estado.
+
+        ``intent_label`` lo deriva el nodo rag de ``route_decision``
+        (``intent_label_for_route``), ``entities`` sale de
+        ``classification.series.entities.normalized`` y ``calendar_intent``
+        de ``route_decision == "calendar"``. Son parámetros de esta API, no
+        campos del ``AgentState``.
+        """
         self._last_rag_sources = []
         self._rag_context_sufficient = True
         self._rag_context_chars = 0
         self._rag_docs_count = 0
-        system_content = _build_system_prompt(mode=self.mode)
-        if intent_info:
+        system_content = build_system_message(mode=self.mode)
+        if intent_label:
             try:
-                intent = intent_info.get("intent")
-                score = intent_info.get("score")
-                entities = intent_info.get("normalized") or {}
-                spans = intent_info.get("spans") or []
-                system_content += f" Intento detectado: {intent} (confianza {score:.2f}). Entidades: {entities}. Spans: {spans}."
+                system_content += f" Intento detectado: {intent_label}. Entidades: {entities or {}}."
             except Exception:
                 pass
-        facts = None
-        try:
-            if intent_info and "facts" in intent_info:
-                facts = intent_info["facts"]
-        except Exception:
-            facts = None
-        if facts:
-            try:
-                facts_text = "; ".join(f"{k}: {v}" for k, v in facts.items())
-                system_content += f" Datos conocidos del usuario: {facts_text}."
-            except Exception:
-                pass
-        # Inject publication calendar when the question is about dates
-        if _is_calendar_question(question):
+        # Inyecta el calendario cuando el router decidió la ruta `calendar`
+        if calendar_intent:
             system_content += _build_calendar_text()
         # Knowledge base (RAG) context
         if self._retriever:
@@ -322,10 +280,7 @@ class LLMAdapter:
                 elif "estacional" in qlow or "estacionalidad" in qlow or "see100" in qlow:
                     meta_filter = {"topic": "seasonality"}
                 # Refine filter using detected entities (joint BIO model)
-                try:
-                    ent = intent_info.get("normalized") if intent_info else {}
-                except Exception:
-                    ent = {}
+                ent = entities if isinstance(entities, dict) else {}
                 indicator = _first_entity_value(ent.get("indicator")).lower()
                 if indicator:
                     if "pib" in indicator:
@@ -393,7 +348,11 @@ class LLMAdapter:
                 self._rag_context_sufficient = False
                 logger.debug("Failed to fetch RAG context: %s", exc)
 
-        if history:
+        # El modo fallback NO usa memoria conversacional: el nodo ya invoca con
+        # history=[], y este gate es el cinturón de seguridad por si algún
+        # llamador futuro le pasa historia igual.
+        use_history = bool(history) and self.mode != "fallback"
+        if use_history:
             try:
                 ctx = "\n".join(f"{h.get('role')}: {h.get('content')}" for h in history[-8:])
                 system_content += (
@@ -406,30 +365,44 @@ class LLMAdapter:
             return []
         system = SystemMessage(content=system_content)
         msgs: List[Any] = [system]
-        if history:
+        if use_history:
             try:
                 context_text = "\n".join(f"{h.get('role')}: {h.get('content')}" for h in history[-8:])
                 msgs.append(SystemMessage(content=f"Contexto reciente (usa esta información para responder preguntas personales del usuario):\n{context_text}"))
             except Exception:
                 pass
-        for h in history:
-            role = h.get("role")
-            content = h.get("content", "")
-            if role == "user":
-                msgs.append(HumanMessage(content=content))
-            else:
-                msgs.append(AIMessage(content=content))
+            for h in history:
+                role = h.get("role")
+                content = h.get("content", "")
+                if role == "user":
+                    msgs.append(HumanMessage(content=content))
+                else:
+                    msgs.append(AIMessage(content=content))
         msgs.append(HumanMessage(content=question))
         return msgs
 
-    def stream(self, question: str, history: Optional[List[Dict[str, str]]] = None, intent_info: Optional[Dict[str, Any]] = None) -> Iterable[str]:
+    def stream(
+        self,
+        question: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ) -> Iterable[str]:
         """Yield assistant reply chunks (streaming when backend supports it)."""
         history = history or []
         if not LANGCHAIN_AVAILABLE or init_chat_model is None:
             yield f"Respuesta de prueba a: {question}. (Backend no disponible.)"
             return
         try:
-            msgs = self._build_messages(question, history, intent_info)
+            msgs = self._build_messages(
+                question,
+                history,
+                intent_label=intent_label,
+                entities=entities,
+                calendar_intent=calendar_intent,
+            )
             if self.mode == "rag" and not self._rag_context_sufficient:
                 logger.info(
                     "[LLM_GUARDRAIL] Respuesta segura por evidencia insuficiente | docs=%s chars=%s min_docs=%s min_chars=%s",
@@ -492,13 +465,43 @@ class LLMAdapter:
             logger.exception("LLMAdapter.stream failed")
             yield f"(Error generando) {question}"
 
-    def generate(self, question: str, history: Optional[List[Dict[str, str]]] = None, intent_info: Optional[Dict[str, Any]] = None) -> str:
+    def generate(
+        self,
+        question: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ) -> str:
         """Return full text by joining stream."""
-        return "".join(self.stream(question, history=history or [], intent_info=intent_info))
+        return "".join(
+            self.stream(
+                question,
+                history=history or [],
+                intent_label=intent_label,
+                entities=entities,
+                calendar_intent=calendar_intent,
+            )
+        )
 
     # Alias for compatibility
-    def invoke(self, question: str, history: Optional[List[Dict[str, str]]] = None, intent_info: Optional[Dict[str, Any]] = None):
-        return self.generate(question, history=history, intent_info=intent_info)
+    def invoke(
+        self,
+        question: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        *,
+        intent_label: Optional[str] = None,
+        entities: Optional[Dict[str, Any]] = None,
+        calendar_intent: bool = False,
+    ):
+        return self.generate(
+            question,
+            history=history,
+            intent_label=intent_label,
+            entities=entities,
+            calendar_intent=calendar_intent,
+        )
 
 
 def build_llm(

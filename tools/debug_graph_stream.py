@@ -19,8 +19,8 @@ def _dump(mode: str) -> None:
     graph = build_graph()
     state = {
         "question": "que es el pib?",
-        "history": [{"role": "assistant", "content": "Hola"}],
-        "context": {"session_id": f"test-session-{mode}"},
+        "conversation_history": [{"role": "assistant", "content": "Hola"}],
+        "session_id": f"test-session-{mode}",
     }
     cfg = {
         "configurable": {"thread_id": f"test-session-{mode}", "checkpoint_ns": "memory"},

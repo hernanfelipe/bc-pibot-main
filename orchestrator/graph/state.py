@@ -2,70 +2,43 @@
 
 from __future__ import annotations
 
-import datetime
-from typing import Annotated, Any, Dict, Iterable, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, Iterable, List, Optional, TypedDict
 
-from langgraph.channels.topic import Topic
 from langgraph.runtime import get_runtime
 from langgraph.types import StreamWriter
 
 
-class IntentEnvelope(TypedDict, total=False):
-    # Nueva taxonomía
-    macro_cls: Optional[str]
-    intent_cls: Optional[str]
-    context_cls: Optional[str]
-    # Compatibilidad legacy
-    intent: Optional[str]
-    context_mode: Optional[str]
-
-
-class EntityPayload(TypedDict, total=False):
-    id: Optional[str]
-    role: Optional[str]
-    indicador: Optional[str]
-    indicator: Optional[str]
-    activity: Optional[str]
-    activity_cls: Optional[str]
-    seasonality: Optional[str]
-    region: Optional[str]
-    region_cls: Optional[str]
-    period: Optional[str]
-    metric_type_cls: Optional[str]
-    calc_mode_cls: Optional[str]
-    req_form_cls: Optional[str]
-    frequency_cls: Optional[str]
-    timeseries: Dict[str, float]
-
-
 class AgentState(TypedDict, total=False):
+    """Contrato del grafo: SOLO lo que algún nodo lee para decidir o responder.
+
+    La observabilidad **no vive aquí**: cada nodo la escribe en su logger
+    (`[ROUTER_NODE]`, `[DATA_NODE]`, …). El único canal ``custom`` es el del
+    streaming de texto (``_emit_stream_chunk``).
+    """
+
+    # --- Entrada / sesión ---
     question: str
-    history: Optional["AgentState"]
-    conversation_history: List[Dict[str, str]]
-    context: Dict[str, Any]
     session_id: str
-    user_turn_id: int
+    conversation_history: List[Dict[str, str]]
+    # --- Clasificación ---
+    # Degradaciones observables sin campo extra: la intent-api caída deja
+    # `classification=None` (→ el router rutea a `ambiguous`) y un fallo de
+    # `resolve_entities` deja `series.entities.normalized` VACÍO, nunca a
+    # medio cocinar. El detalle queda en los logs de classify.py.
     classification: Any  # ClassificationResult, but typed late to avoid cycle
-    history_text: str
-    intent_info: Dict[str, Any]
-    intent: IntentEnvelope
-    entities: List[EntityPayload]
+    # --- Ruteo: decisión COMPLETA del árbol, sin campos derivados ---
+    # data | rag | calendar | chitchat | econ_out_of_scope | ambiguous.
+    # Seis decisiones sobre tres nodos (ver _ROUTE_MAP en agent_graph.py):
+    # calendar→rag; chitchat/econ_out_of_scope/ambiguous→fallback (que las
+    # usa para elegir su prompt). El label de intent se deriva 1:1 de aquí
+    # (router.intent_label_for_route).
     route_decision: str
+    # --- Salida ---
     output: str
-    stream_chunks: Annotated[List[str], Topic(str, accumulate=True)]
-    parsed_point: Optional[str]
-    parsed_range: Optional[Tuple[str, str]]
-    series: Optional[str]
-    data_classification: Dict[str, Any]
-    data_params: Dict[str, Any]
-    data_params_status: Dict[str, str]
-    metadata_response: Dict[str, Any]
-    metadata_key: Optional[str]
-    series_fetch_args: Dict[str, Any]
-    series_fetch_result: Dict[str, Any]
 
 
-def _emit_stream_chunk(chunk_text: str, writer: Optional[StreamWriter]) -> None:
+def _emit_stream_chunk(chunk_text: str, writer: Optional[StreamWriter] = None) -> None:
+    """Emite un fragmento de respuesta por el writer del turno (o el del runtime)."""
     if not chunk_text:
         return
 
@@ -158,66 +131,10 @@ def _yield_openai_stream_chunks(stream: Any) -> Iterable[str]:
     return [c for c in chunks if c]
 
 
-def _clone_entities(raw_entities: Any) -> List[Dict[str, Any]]:
-    if not isinstance(raw_entities, list):
-        return []
-    cloned: List[Dict[str, Any]] = []
-    for item in raw_entities:
-        if isinstance(item, dict):
-            cloned.append(dict(item))
-    return cloned
-
-
-def _ensure_entity_slot(entities: List[Dict[str, Any]], index: int = 0) -> Dict[str, Any]:
-    while len(entities) <= index:
-        entities.append({})
-    slot = entities[index]
-    if not isinstance(slot, dict):
-        slot = {}
-        entities[index] = slot
-    return slot
-
-
-def _merge_entity_fields(
-    entity: Dict[str, Any],
-    payload: Dict[str, Any],
-    *,
-    overwrite: bool = False,
-) -> None:
-    for key, value in payload.items():
-        if value is None:
-            continue
-        if not overwrite and entity.get(key) not in (None, ""):
-            continue
-        entity[key] = value
-        if key == "indicator" and value is not None:
-            entity["indicador"] = value
-
-
-def _build_timeseries_map(series: Iterable[Tuple[datetime.datetime, float]]) -> Dict[str, float]:
-    ts: Dict[str, float] = {}
-    for dt_value, val in series:
-        try:
-            key = dt_value.strftime("%Y-%m-%d")
-        except Exception:
-            continue
-        try:
-            ts[key] = float(val)
-        except (TypeError, ValueError):
-            continue
-    return ts
-
-
 __all__ = [
     "AgentState",
-    "IntentEnvelope",
-    "EntityPayload",
     "_emit_stream_chunk",
     "_ensure_list",
     "_ensure_text",
     "_yield_openai_stream_chunks",
-    "_clone_entities",
-    "_ensure_entity_slot",
-    "_merge_entity_fields",
-    "_build_timeseries_map",
 ]

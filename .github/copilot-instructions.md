@@ -58,5 +58,5 @@ python tools/debug_llm_stream.py
 ## Coding Conventions
 - Python 3.12 managed with `uv` (see `pyproject.toml`)
 - Config via env vars loaded in `config.py` (dataclass-style module-level constants)
-- Lazy singleton loading with `@lru_cache` + threading lock (`registry.py` pattern)
+- Lazy singleton loading with `@lru_cache` + threading lock
 - Frontend: TypeScript strict, functional React components, SSE via fetch ReadableStream
