@@ -14,6 +14,7 @@ from ..state import (
     _emit_stream_chunk,
     _ensure_text,
 )
+from .router import intent_label_for_route
 from ...llm.llm_adapter import (
     CALENDAR_URL,
     CALENDAR_LINK_MD,
@@ -166,14 +167,14 @@ def _build_methodology_footer(adapter, calendar_intent: bool = False, max_source
     )
 
 
+def _is_calendar_route(state: AgentState) -> bool:
+    """La inyección de calendario se deriva de la propia decisión de ruta."""
+    return str(state.get("route_decision") or "").strip().lower() == "calendar"
+
+
 def _intent_label_from_state(state: AgentState) -> str:
-    """Label de intención del envelope del router (``intent_cls`` o legacy)."""
-    intent_payload = state.get("intent")
-    if isinstance(intent_payload, dict):
-        return _ensure_text(
-            intent_payload.get("intent_cls") or intent_payload.get("intent")
-        )
-    return _ensure_text(intent_payload)
+    """Label de intención derivado 1:1 de ``route_decision`` (ver router)."""
+    return intent_label_for_route(state.get("route_decision"))
 
 
 def _entities_from_state(state: AgentState) -> dict:
@@ -214,7 +215,7 @@ def _run_llm(
             history=history,
             intent_label=_intent_label_from_state(state),
             entities=_entities_from_state(state),
-            calendar_intent=bool(state.get("calendar_intent")),
+            calendar_intent=_is_calendar_route(state),
         ):
             chunk_text = _ensure_text(chunk)
             if not chunk_text:
@@ -242,7 +243,7 @@ def make_rag_node(llm_adapter):
         question = state.get("question", "")
         history = state.get("conversation_history", [])
         session_id = state.get("session_id", "")
-        calendar_intent = bool(state.get("calendar_intent"))
+        calendar_intent = _is_calendar_route(state)
 
         logger.info(
             "[RAG_NODE] Iniciando | intent=%s | calendar=%s | question=%s | history_len=%d | session=%s",

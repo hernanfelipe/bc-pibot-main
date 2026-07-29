@@ -262,9 +262,8 @@ def test_router_scores_confident_negative_scope_stays_low(monkeypatch):
 
     from orchestrator.graph.nodes.router import resolve_tree_route
 
-    decision, _reason, _calendar, label, case = resolve_tree_route(result.routing.scores)
-    assert decision == "out_of_scope"
-    assert case == "econ_out_of_scope"
+    decision, _reason = resolve_tree_route(result.routing.scores)
+    assert decision == "econ_out_of_scope"
 
 
 def test_router_scores_ignore_legacy_routing_entries(monkeypatch):

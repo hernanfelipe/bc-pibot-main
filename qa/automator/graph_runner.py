@@ -71,8 +71,7 @@ def run_question(question: str, session_id: Optional[str] = None) -> Dict[str, A
     checkpoint_ns = os.getenv("LANGGRAPH_CHECKPOINT_NS", "memory")
     state: Dict[str, Any] = {
         "question": question,
-        "history": [],
-        "context": {"session_id": thread_id},
+        "session_id": thread_id,
     }
     cfg = {
         "configurable": {
@@ -117,10 +116,9 @@ def run_question(question: str, session_id: Optional[str] = None) -> Dict[str, A
     classification = current_state.get("classification") or {}
     if hasattr(classification, "series"):
         series = classification.series
-        # El intent definitivo lo deriva el router del árbol (intent envelope);
-        # el clasificador ya no expone un head fino de intención.
-        intent_env = current_state.get("intent")
-        intent_label = intent_env.get("intent_cls") if isinstance(intent_env, dict) else None
+        # El intent definitivo se deriva 1:1 de la decisión de ruta del árbol.
+        from orchestrator.graph.nodes.router import intent_label_for_route  # type: ignore
+        intent_label = intent_label_for_route(current_state.get("route_decision"))
         routing_raw = getattr(getattr(classification, "routing", None), "raw", None)
         macro_payload = routing_raw.get("macro") if isinstance(routing_raw, dict) else None
         macro_label = macro_payload.get("label") if isinstance(macro_payload, dict) else macro_payload

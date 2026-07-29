@@ -41,7 +41,7 @@ flowchart LR
             IN[ingest] --> CL[classify] --> RT{"router (árbol)"}
             RT -->|data| DT[data]
             RT -->|rag| RG[rag]
-            RT -->|"fallback / out_of_scope"| FB["fallback (3 casos)"]
+            RT -->|"chitchat / econ_out_of_scope / ambiguous"| FB["fallback (3 rutas)"]
             DT --> MM[memory]
             RG --> MM
             FB --> MM
@@ -81,11 +81,11 @@ sequenceDiagram
 
     U->>B: POST /api/chat {message, session_id}
     B->>I: graph.stream(state, thread_id=session_id)
-    I->>I: registra turno usuario, carga ventana (8 turnos)\ny snapshot AgentState del turno previo
+    I->>I: registra turno usuario, carga ventana (8 turnos)
     I->>C: state
     C->>C: POST PREDICT_URL → routing (setfit) + interpretation (NER)\n→ ClassificationResult crudo (normaliza el nodo data)
     C->>N: state
-    N->>N: árbol con umbrales: macro? → scope? → tipo\n(data | metodologia | calendario)\nbackfill de entidades del turno previo\n→ route_decision + routing_reason
+    N->>N: árbol con umbrales: macro? → scope? → tipo\n(data | rag | calendar)\n→ route_decision + routing_reason
     N->>D: data | rag | fallback (caso: chitchat/econ_oos/ambiguo)
     alt DATA
         D->>D: reglas CAT01–18 → cuadro del data_store\n→ loop function calling (6 tools) en streaming
@@ -103,8 +103,8 @@ Las cuatro rutas terminales:
 | Ruta | Cuándo (árbol) | Cómo responde |
 |---|---|---|
 | **data** | gana la cabeza `data` (consulta de cifras) | Function calling sobre un cuadro del data_store; footer Fuente BDE + descarga XLSX |
-| **rag** | gana `metodologia` o `calendario` | Recuperación PGVector + LLM con guardrail de evidencia; con `calendar_intent` inyecta el calendario de publicaciones; footer con fuentes |
-| **fallback** (unificado, 3 casos por `fallback_case`) | `chitchat`: `macro<τ` (saludos/off-topic) · `econ_out_of_scope`: `scope<τ` (IPC, TPM, dólar…) · `ambiguous`: piso de tipo o degradación | **Sin memoria** (invocación directa: solo prompt del caso + pregunta) y salida saneada con blocklist. Saluda + invita / guardrail fijo "Esta IA responde solamente consultas del PIB e IMACEC" + sugerencia / clarificación (dato, metodología o fechas) |
+| **rag** | gana `metodologia` (ruta `rag`) o `calendario` (ruta `calendar`) | Recuperación PGVector + LLM con guardrail de evidencia; en la ruta `calendar` inyecta el calendario de publicaciones; footer con fuentes |
+| **fallback** (unificado, 3 rutas por `route_decision`) | `chitchat`: `macro<τ` (saludos/off-topic) · `econ_out_of_scope`: `scope<τ` (IPC, TPM, dólar…) · `ambiguous`: piso de tipo o degradación | **Sin memoria** (invocación directa: solo prompt del caso + pregunta) y salida saneada con blocklist. Saluda + invita / guardrail fijo "Esta IA responde solamente consultas del PIB e IMACEC" + sugerencia / clarificación (dato, metodología o fechas) |
 
 ## Índice de la documentación
 

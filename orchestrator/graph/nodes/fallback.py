@@ -1,6 +1,7 @@
-"""Nodo fallback unificado: atiende TODOS los casos fuera de flujo del árbol
-(chitchat, económica fuera de alcance, ambiguo) con guardrails compartidos.
-Los prompts por caso viven en orchestrator/llm/system_prompt.py
+"""Nodo fallback unificado: atiende TODAS las rutas fuera de flujo del árbol
+(chitchat, económica fuera de alcance, ambigua) con guardrails compartidos.
+El caso lo determina ``state["route_decision"]`` — el router no publica un
+campo aparte. Los prompts por caso viven en orchestrator/llm/system_prompt.py
 (build_fallback_message).
 """
 
@@ -19,9 +20,9 @@ from ..state import (
 )
 from ...llm.system_prompt import build_fallback_message
 from .router import (
-    FALLBACK_CASE_AMBIGUOUS,
-    FALLBACK_CASE_CHITCHAT,
-    FALLBACK_CASE_ECON_OOS,
+    ROUTE_AMBIGUOUS,
+    ROUTE_CHITCHAT,
+    ROUTE_ECON_OOS,
 )
 
 logger = logging.getLogger(__name__)
@@ -118,9 +119,9 @@ AMBIGUOUS_SAFE_TEXT = (
 )
 
 _CASE_SAFE_TEXT = {
-    FALLBACK_CASE_CHITCHAT: FALLBACK_SAFE_TEXT,
-    FALLBACK_CASE_ECON_OOS: OUT_OF_SCOPE_FALLBACK_SUGGESTION,
-    FALLBACK_CASE_AMBIGUOUS: AMBIGUOUS_SAFE_TEXT,
+    ROUTE_CHITCHAT: FALLBACK_SAFE_TEXT,
+    ROUTE_ECON_OOS: OUT_OF_SCOPE_FALLBACK_SUGGESTION,
+    ROUTE_AMBIGUOUS: AMBIGUOUS_SAFE_TEXT,
 }
 
 
@@ -150,14 +151,14 @@ def _generate_fallback_reply(llm_adapter, question: str, case: str) -> str:
 
 
 def make_fallback_node(llm_adapter=None):
-    """Nodo fallback unificado: todos los casos fuera de flujo del árbol.
+    """Nodo fallback unificado: todas las rutas fuera de flujo del árbol.
 
-    Comportamiento por ``state["fallback_case"]`` (lo escribe el router):
+    Comportamiento por ``state["route_decision"]`` (lo escribe el router):
       - chitchat           → saludo cordial + invitación a PIB/IMACEC.
       - econ_out_of_scope  → guardrail fijo (determinista, siempre primero)
                              + sugerencia sanitizada.
       - ambiguous          → clarificación (dato / metodología / calendario).
-                             También es el default si el caso falta.
+                             También es el default si la ruta no se reconoce.
 
     Garantías compartidas:
       - Sin memoria: la generación no recibe historia ni señales del clasificador
@@ -174,14 +175,14 @@ def make_fallback_node(llm_adapter=None):
             _emit_stream_chunk(text, writer)
             return {"output": text}
 
-        case = state.get("fallback_case") or FALLBACK_CASE_AMBIGUOUS
+        case = str(state.get("route_decision") or "").strip().lower()
         if case not in _CASE_SAFE_TEXT:
-            case = FALLBACK_CASE_AMBIGUOUS
+            case = ROUTE_AMBIGUOUS
 
         # Guardrail institucional: solo para económicas fuera de alcance,
         # emitido primero y de forma determinista (no depende del LLM).
         prefix = ""
-        if case == FALLBACK_CASE_ECON_OOS:
+        if case == ROUTE_ECON_OOS:
             prefix = OUT_OF_SCOPE_GUARDRAIL + "\n\n"
             _emit_stream_chunk(prefix, writer)
 

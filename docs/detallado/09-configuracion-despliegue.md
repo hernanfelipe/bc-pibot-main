@@ -47,7 +47,7 @@ Constantes a nivel de módulo consumidas por el resto del código (`PREDICT_URL`
 | Clasificador | `PREDICT_URL` | `http://localhost:8000/predict` | Microservicio intent-api (setfit `routing` + JointBERT NER) |
 | | `PREDICT_TIMEOUT_SECONDS` | 10 | Timeout de clasificación |
 | Router (árbol) | `ROUTER_TAU_MACRO` | 0.5 | Nivel 1: bajo el umbral ⇒ fallback (saludo/off-topic) |
-| | `ROUTER_TAU_SCOPE` | **0.7** | Nivel 2 (gate crítico): bajo el umbral ⇒ fallback caso `econ_out_of_scope` (guardrail) |
+| | `ROUTER_TAU_SCOPE` | **0.7** | Nivel 2 (gate crítico): bajo el umbral ⇒ ruta `econ_out_of_scope` (guardrail) |
 | | `ROUTER_TAU_TYPE` | 0.5 | Nivel 3: piso para data/metodologia/calendario; ninguna ⇒ fallback |
 | Datos BDE | `BDE_USER`/`BDE_PASS` (alias `BCCH_USER`/`BCCH_PASS`) | — | API SieteRestWS (ingesta) |
 | | `BDE_BASE_URL`, `BDE_TIMEOUT_SEC` | URL oficial / 15 | |

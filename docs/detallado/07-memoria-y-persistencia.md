@@ -69,21 +69,21 @@ Superficies públicas:
 
 | Método | Qué hace |
 |---|---|
-| `on_user_turn(session, msg)` / `on_assistant_turn(...)` | Insertan en `session_turns` (RETURNING `turn_id` — el `user_turn_id` del estado del grafo sale de aquí) |
+| `on_user_turn(session, msg)` / `on_assistant_turn(...)` | Insertan en `session_turns` (RETURNING `turn_id`; el grafo ya no lo transporta en el estado) |
 | `get_window_for_llm(session, max_turns)` | Últimos `MEMORY_MAX_TURNS_PROMPT=8` turnos como `[{role, content}]` — la ventana que el nodo ingest pone en `conversation_history` |
 | `get_recent_turns(...)` | Igual pero con metadata y timestamps (filtro `since_ts` opcional) |
 | `set_facts` / `get_facts` | Upsert/lectura del JSONB `session_facts` (merge por clave) |
-| `save_checkpoint(session, {"agent_state": ...})` / `load_checkpoint` | Snapshot explícito del estado del grafo vía `saver.put/get_tuple` (envelope v4 con `channel_values.checkpoint`) + cache local; el nodo ingest lo consume al inicio del turno siguiente |
+| `save_checkpoint(session, {...})` / `load_checkpoint` | API de snapshot vía `saver.put/get_tuple` (envelope v4 con `channel_values.checkpoint`) + cache local. **El grafo ya no la invoca** (el snapshot `agent_state` y el backfill de entidades fueron eliminados); queda disponible para herramientas o para la fase 2 de followup |
 | `clear_session(session)` | Borra facts + turnos + caches locales de la sesión |
 | `get_backend_status()` | Diagnóstico: `using_pg`, tipo de saver, sesiones en fallback |
 
-> Nota: hay **dos niveles de checkpoint** conviviendo. (1) El checkpointer nativo con el que se compiló el grafo (LangGraph lo invoca solo, por `thread_id`). (2) El snapshot explícito `agent_state` que guarda el nodo memory vía `save_checkpoint` — es el que realmente se usa para la herencia de entidades del turno siguiente. Ambos terminan en las mismas tablas `checkpoints*`.
+> Nota: el único checkpoint activo es el **nativo de LangGraph** con el que se compiló el grafo (lo invoca solo, por `thread_id`, tablas `checkpoints*`). El snapshot explícito `agent_state` que guardaba el nodo memory fue eliminado junto con `session.py`.
 
 ---
 
 ## 3. Nodo `memory` (`orchestrator/graph/nodes/memory.py:17-43`)
 
-Último nodo de todo turno, con cuatro responsabilidades:
+Último nodo de todo turno, con tres responsabilidades:
 
 ```mermaid
 sequenceDiagram
@@ -91,22 +91,20 @@ sequenceDiagram
     participant M as memory_node
     participant MA as MemoryAdapter (PG)
 
-    G->>M: state (output, intent, entities, ...)
+    G->>M: state (output, route_decision, classification, ...)
     M->>M: extract_chart_metadata_from_output(output)
     M->>MA: on_assistant_turn(session, output, metadata={chart_domain?})
     M->>MA: set_facts(session, facts de clasificación)
-    opt intent=other & standalone
+    opt route_decision ∈ {chitchat, ambiguous}
         M->>MA: set_facts(session, session_payload += perfil/preferencias)
     end
-    M->>MA: save_checkpoint(session, {agent_state: snapshot})
-    M->>M: generate_suggested_questions(state.entities)
+    M->>M: generate_suggested_questions(classification.entities.normalized)
     M-->>G: output + "\n\n##FOLLOWUP_START...##FOLLOWUP_END"
 ```
 
 1. **Turno del asistente**: `on_assistant_turn` con metadata de gráfico si la respuesta contenía un bloque `##CHART_START…##CHART_END` (`extract_chart_metadata_from_output` extrae `domain=` → `{chart_domain, chart_ts}`; hoy el nodo DATA no emite estos bloques, pero el parser se mantiene por compatibilidad con respuestas legacy).
-2. **Facts de clasificación** (`_persist_classification_facts`, `memory.py:69-98`): guarda en `session_facts` el resumen del turno (`macro_cls/intent_cls/context_cls`, indicador, estacionalidad, actividad, región, período, y los `*_cls`) — la base de conocimiento por sesión que también consume el LLMAdapter como "facts".
-3. **Payload de fallback** (`_persist_fallback_payload`, `memory.py:101-139`): cuando el turno fue `intent='other'` + `standalone` (small talk), extrae señales de perfil ("me llamo X" → `{type: profile, key: name}`; "solo quiero respuestas metodológicas" → preferencia) y las apila en `session_facts.session_payload` con timestamp.
-4. **Snapshot `agent_state`** (`persist_agent_state`) y **followups** (§4).
+2. **Facts de clasificación** (`_persist_classification_facts`, `memory.py`): guarda en `session_facts` el resumen del turno (`intent_cls` derivado de `route_decision` vía `intent_label_for_route`, más indicador, estacionalidad, actividad, región y período desde `classification.series.entities.normalized`) — la base de conocimiento por sesión que también consume el LLMAdapter como "facts".
+3. **Payload de fallback** (`_persist_fallback_payload`, `memory.py`): cuando la ruta fue `chitchat` o `ambiguous` (small talk; `econ_out_of_scope` queda excluido), extrae señales de perfil ("me llamo X" → `{type: profile, key: name}`; "solo quiero respuestas metodológicas" → preferencia) y las apila en `session_facts.session_payload` con timestamp. Además agrega los **followups** (§4).
 
 ---
 

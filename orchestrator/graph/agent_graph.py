@@ -95,20 +95,24 @@ def memory_node(state: AgentState) -> AgentState:
     return _make_nodes()["memory"](state)
 
 
-# Contrato de ruteo: decisión del router → nodo destino. `fallback` y
-# `out_of_scope` convergen en el mismo nodo (se diferencian por
-# state["fallback_case"]). Única fuente de verdad de las rutas válidas.
+# Contrato de ruteo: decisión del router → nodo destino. Seis decisiones
+# sobre tres nodos: `rag`/`calendar` convergen en rag (el nodo deriva la
+# inyección del calendario de la propia decisión) y las tres rutas de
+# fallback convergen en el nodo unificado, que las usa para elegir su
+# prompt. Única fuente de verdad de las rutas válidas.
 _ROUTE_MAP = {
     "data": "data",
     "rag": "rag",
-    "fallback": "fallback",
-    "out_of_scope": "fallback",
+    "calendar": "rag",
+    "chitchat": "fallback",
+    "econ_out_of_scope": "fallback",
+    "ambiguous": "fallback",
 }
 
 
 def _route_from_router(state: AgentState) -> str:
-    decision = str(state.get("route_decision") or "fallback").strip().lower()
-    return decision if decision in _ROUTE_MAP else "fallback"
+    decision = str(state.get("route_decision") or "ambiguous").strip().lower()
+    return decision if decision in _ROUTE_MAP else "ambiguous"
 
 
 def build_graph():

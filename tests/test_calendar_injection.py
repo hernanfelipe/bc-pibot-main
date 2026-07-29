@@ -174,8 +174,7 @@ def test_rag_node_fixes_calendar_url_in_output():
         {
             "question": "cuando se publica el pib",
             "conversation_history": [],
-            "intent": {"intent": "methodology"},
-            "calendar_intent": True,
+            "route_decision": "calendar",
         },
     )
     assert old not in result["output"]
@@ -203,8 +202,7 @@ def test_rag_node_hides_raw_calendar_url():
         {
             "question": "cuando se publica el imacec",
             "conversation_history": [],
-            "intent": {"intent": "methodology"},
-            "calendar_intent": True,
+            "route_decision": "calendar",
         },
     )
     output = result["output"]

@@ -7,9 +7,9 @@ import json
 import logging
 from typing import Any, Dict, List
 
-from ..session import persist_agent_state
 from ..state import AgentState
 from ..suggestions import extract_chart_metadata_from_output, generate_suggested_questions
+from .router import ROUTE_AMBIGUOUS, ROUTE_CHITCHAT, intent_label_for_route
 
 logger = logging.getLogger(__name__)
 
@@ -18,10 +18,7 @@ def make_memory_node(memory_adapter: Any) -> Any:
     def memory_node(state: AgentState) -> AgentState:
         session_id = state.get("session_id")
         output = state.get("output", "")
-        metadata = dict(state.get("memory_metadata") or {})
-        chart_meta = extract_chart_metadata_from_output(output)
-        if chart_meta:
-            metadata.update(chart_meta)
+        metadata = extract_chart_metadata_from_output(output) or {}
         if memory_adapter and session_id:
             try:
                 if output:
@@ -32,7 +29,6 @@ def make_memory_node(memory_adapter: Any) -> Any:
 
                 _persist_fallback_payload(memory_adapter, session_id, state)
                 _persist_classification_facts(memory_adapter, session_id, state)
-                persist_agent_state(memory_adapter, session_id, state)
             except Exception:
                 logger.debug("[GRAPH] Unable to persist assistant turn", exc_info=True)
 
@@ -62,25 +58,31 @@ def _append_followups(output: str, state: AgentState) -> str:
     return output + followup_block
 
 
+def _normalized_entities(state: AgentState) -> Dict[str, Any]:
+    """Entidades normalizadas del turno (``classification.series.entities.normalized``)."""
+    classification = state.get("classification")
+    series = getattr(classification, "series", None) if classification is not None else None
+    signals = getattr(series, "entities", None)
+    normalized = getattr(signals, "normalized", None)
+    return normalized if isinstance(normalized, dict) else {}
+
+
+def _first_value(value: Any) -> Any:
+    if isinstance(value, (list, tuple)):
+        return next((v for v in value if v not in (None, "")), None)
+    return value
+
+
 def _persist_classification_facts(memory_adapter: Any, session_id: str, state: AgentState) -> None:
     try:
-        intent_payload = state.get("intent") or {}
-        entities = state.get("entities") or []
-        primary = entities[0] if isinstance(entities, list) and entities else {}
+        normalized = _normalized_entities(state)
         facts = {
-            "macro_cls": intent_payload.get("macro_cls"),
-            "intent_cls": intent_payload.get("intent_cls"),
-            "context_cls": intent_payload.get("context_cls"),
-            "indicator": primary.get("indicator") or primary.get("indicador"),
-            "seasonality": primary.get("seasonality"),
-            "activity": primary.get("activity"),
-            "region": primary.get("region"),
-            "period": primary.get("period"),
-            "activity_cls": primary.get("activity_cls"),
-            "region_cls": primary.get("region_cls"),
-            "calc_mode_cls": primary.get("calc_mode_cls"),
-            "frequency_cls": primary.get("frequency_cls"),
-            "req_form_cls": primary.get("req_form_cls"),
+            "intent_cls": intent_label_for_route(state.get("route_decision")),
+            "indicator": _first_value(normalized.get("indicator")),
+            "seasonality": _first_value(normalized.get("seasonality")),
+            "activity": _first_value(normalized.get("activity")),
+            "region": _first_value(normalized.get("region")),
+            "period": _first_value(normalized.get("period")),
         }
         facts = {k: v for k, v in facts.items() if v not in (None, "")}
         if facts:
@@ -95,10 +97,9 @@ def _persist_classification_facts(memory_adapter: Any, session_id: str, state: A
 
 
 def _persist_fallback_payload(memory_adapter: Any, session_id: str, state: AgentState) -> None:
-    intent_payload = state.get("intent") or {}
-    intent_cls = intent_payload.get("intent_cls")
-    context_cls = intent_payload.get("context_cls")
-    if intent_cls != "other" or context_cls != "standalone":
+    # Small talk: rutas chitchat/ambiguous. econ_out_of_scope no aplica.
+    route = str(state.get("route_decision") or "").strip().lower()
+    if route not in (ROUTE_CHITCHAT, ROUTE_AMBIGUOUS):
         return
     question = (state.get("question") or "").strip()
     if not question:

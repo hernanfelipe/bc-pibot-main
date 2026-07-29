@@ -39,7 +39,7 @@ def test_yield_openai_stream_chunks_non_iterable_no_content():
     assert list(ag._yield_openai_stream_chunks(NoIter())) == []
 
 
-def test_ingest_node_captures_user_turn_id(monkeypatch):
+def test_ingest_node_registers_user_turn(monkeypatch):
     class StubMemory:
         def __init__(self):
             self.user_turns = []
@@ -53,13 +53,19 @@ def test_ingest_node_captures_user_turn_id(monkeypatch):
 
     stub_memory = StubMemory()
     monkeypatch.setattr(ag, "_MEMORY", stub_memory, raising=False)
-    state = {"question": "Hola", "history": [], "context": {"session_id": "sess-1"}}
+    state = {"question": "Hola", "session_id": "sess-1"}
     result = ag.ingest_node(state)
-    assert result["user_turn_id"] == 42
+    assert stub_memory.user_turns == [("sess-1", "Hola")]
+    assert result["session_id"] == "sess-1"
 
 
-def test_classify_node_populates_state(monkeypatch):
-    """El nodo classify trae la clasificación y la normaliza en el mismo paso."""
+def test_classify_node_publishes_only_classification(monkeypatch):
+    """El nodo classify trae la clasificación y la normaliza en el mismo paso.
+
+    Publica UNA sola clave: el estado no lleva un campo de status (la
+    degradación es observable en la propia clasificación; el detalle va al log
+    del nodo).
+    """
 
     def fake_classify(question):
         return ClassificationResult()
@@ -67,16 +73,15 @@ def test_classify_node_populates_state(monkeypatch):
     monkeypatch.setattr(classify_mod, "classify_question", fake_classify)
 
     classify_node = classify_mod.make_classify_node()
-    state = {"question": "hola", "history": [], "session_id": "sess-2", "user_turn_id": 99}
+    state = {"question": "hola", "session_id": "sess-2"}
     result = classify_node(state)
 
+    assert set(result.keys()) == {"classification"}
     assert isinstance(result["classification"], ClassificationResult)
-    assert result["classification_status"] == "ok"
-    assert set(result.keys()) == {"classification", "classification_status"}
 
 
-def test_classify_node_reports_api_error_status(monkeypatch):
-    """classify_question falla → classification=None, status='api_error'."""
+def test_classify_node_degrades_to_none_when_api_fails(monkeypatch):
+    """classify_question falla → classification=None (el router rutea a ambiguous)."""
 
     def fake_classify(question):
         raise RuntimeError("intent-api caída")
@@ -86,17 +91,17 @@ def test_classify_node_reports_api_error_status(monkeypatch):
     classify_node = classify_mod.make_classify_node()
     result = classify_node({"question": "hola"})
 
-    assert result["classification"] is None
-    assert result["classification_status"] == "api_error"
+    assert result == {"classification": None}
 
 
-def test_classify_node_reports_normalize_error_status(monkeypatch):
-    """classify_question OK pero resolve_entities falla → status='normalize_error'.
+def test_classify_node_leaves_normalized_empty_when_rules_fail(monkeypatch):
+    """classify_question OK pero resolve_entities falla.
 
-    Y —lo que de verdad importa— ``entities.normalized`` queda **vacío**, no a medio
+    Lo que de verdad importa: ``entities.normalized`` queda **vacío**, no a medio
     cocinar. ``resolve_entities`` es atómica: si revienta, el nodo data ve un dict
     vacío (detectable) en vez de uno con ``activity: []``, que sería indistinguible
-    de "el usuario no mencionó ninguna actividad".
+    de "el usuario no mencionó ninguna actividad". La clasificación sigue siendo
+    válida, así que el ruteo no se degrada.
     """
 
     def fake_classify(question):
@@ -112,7 +117,6 @@ def test_classify_node_reports_normalize_error_status(monkeypatch):
     result = classify_node({"question": "hola"})
 
     assert isinstance(result["classification"], ClassificationResult)
-    assert result["classification_status"] == "normalize_error"
     assert result["classification"].series.entities.normalized == {}
 
 
@@ -146,15 +150,9 @@ def test_router_node_routes_with_tree_scores(monkeypatch):
         {
             "question": "como se calcula el pib",
             "session_id": "sess-tree",
-            "user_turn_id": 5,
             "classification": classification,
-            "entities": [],
         }
     )
 
-    assert result["route_decision"] == "rag"
-    assert result["intent"]["intent_cls"] == "method"
-    assert result["intent"]["macro_cls"] == 1
-    assert result["intent"]["context_cls"] == "standalone"
-    assert result["entities"][0]["indicator"] == ["pib"]
-    assert result["routing_reason"].startswith("metodologia=")
+    assert result == {"route_decision": "rag"}
+    assert router_mod.intent_label_for_route(result["route_decision"]) == "method"

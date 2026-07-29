@@ -18,7 +18,6 @@ del nodo DATA al nodo CLASSIFY — ver §7.6/§7.7, ambas ahora implementadas):
 | `orchestrator/graph/nodes/router.py` | Árbol de decisión sobre los scores |
 | `orchestrator/graph/nodes/data.py` | Reglas de negocio + búsqueda en el data_store |
 | `orchestrator/graph/nodes/rag.py` | Deriva las señales del prompt desde el estado |
-| `orchestrator/graph/session.py` | Carga/persistencia del snapshot de estado |
 | `orchestrator/classifier/classifier_agent.py` | Fase 1: cliente de la intent-api (`PREDICT_URL`), fetch puro |
 | `orchestrator/classifier/models.py` | `ClassificationResult` y dataclasses asociados. No deciden nada |
 | `orchestrator/normalizer/normalizer.py` | Traducción de VALORES (span → canónico; sin heads, sin defaults): `normalize_entities` |
@@ -73,7 +72,7 @@ de implementación en vez de ser un nodo trivial. Se movió a
 `orchestrator/classifier/normalize.py` — el paquete que ya define `ClassificationResult`
 y `classify_question`, y que puede depender de ambos sin comprometer la independencia de
 `normalizer.py` (que sigue sin conocer el grafo ni el clasificador). `classify.py` quedó
-reducido a dos llamadas + mapeo de errores a `classification_status` (§4, §7.7).
+reducido a dos llamadas + traducción de errores a degradaciones observables (§4, §7.7).
 
 **Revisión: cada función a su paquete raíz.** El paso anterior dejaba en
 `orchestrator/classifier/normalize.py` un cableado que hacía *parecer* que la normalización
@@ -118,9 +117,10 @@ period      ['2024-01-01']      <- una fecha suelta, NO un rango
 ```
 
 Como `normalize_classification` **escribía** eso en `series.entities.normalized`, un fallo del paso
-de reglas dejaba al grafo corriendo sobre la cáscara: `classification_status="normalize_error"` pero
-el nodo DATA igual buscaba una serie con `activity: []` — **indistinguible** de "el usuario no
-mencionó ninguna actividad". Corría con basura sin poder detectarlo.
+de reglas dejaba al grafo corriendo sobre la cáscara: el nodo DATA igual buscaba una serie con
+`activity: []` — **indistinguible** de "el usuario no mencionó ninguna actividad". Corría con
+basura sin poder detectarlo. Hoy `resolve_entities` es atómica: si revienta, `normalized` queda
+**vacío**, que sí es detectable.
 
 Ahora hay **una sola entrada**, `rules.resolve_entities`, que corre los dos pasos y publica **solo
 el resultado final**. El intermedio es una variable local. Si las reglas fallan, `normalized` queda
@@ -150,8 +150,8 @@ flowchart LR
     ingest --> classify
     classify --> router
     router -. "data" .-> data
-    router -. "rag" .-> rag
-    router -. "fallback / out_of_scope" .-> fallback
+    router -. "rag · calendar" .-> rag
+    router -. "chitchat · econ_out_of_scope · ambiguous" .-> fallback
     data --> memory
     rag --> memory
     fallback --> memory
@@ -161,9 +161,9 @@ flowchart LR
     style classify fill:#1f6feb,color:#fff
 ```
 
-- `_ROUTE_MAP` mapea la decisión del router al nodo destino; `fallback` y `out_of_scope`
-  convergen en el mismo nodo `fallback` y se diferencian por `state["fallback_case"]`.
-- `_route_from_router` lee `state["route_decision"]` y degrada a `"fallback"` ante cualquier
+- `_ROUTE_MAP` mapea las **seis** decisiones del router a tres nodos: `rag`/`calendar` → `rag`
+  y `chitchat`/`econ_out_of_scope`/`ambiguous` → `fallback` (que las usa para elegir su prompt).
+- `_route_from_router` lee `state["route_decision"]` y degrada a `"ambiguous"` ante cualquier
   valor desconocido.
 - Las dependencias de cada nodo se inyectan una sola vez en `_make_nodes()`: `ingest` recibe el
   `memory_adapter` singleton; `classify` no recibe nada (su dependencia, `PREDICT_URL`, es
@@ -192,32 +192,25 @@ Campos relevantes al tramo ingest/classify (productor → consumidor):
 | Campo | Tipo | Producido por | Consumido por |
 |---|---|---|---|
 | `question` | `str` | entrada / **ingest** (coerción a texto + `strip`) | classify, router, data, LLM |
-| `history` | `Optional[AgentState]` | **ingest** (snapshot del turno anterior) | router (backfill de entidades) |
-| `conversation_history` | `List[Dict[str, str]]` | **ingest** (ventana de memoria o entrada) | nodos LLM (rag/fallback) |
-| `context` | `Dict[str, Any]` | **ingest** (re-inyecta `session_id`) | varios |
-| `session_id` | `str` | **ingest** (contexto → estado → uuid nuevo) | memory, data |
-| `user_turn_id` | `int` | **ingest** (`memory_adapter.on_user_turn`) | memory |
-| `entities` | `List[EntityPayload]` | **ingest** (siempre `[]`) → router (merge NER crudo + backfill) | data |
-| `classification` | `Any` (†) | **classify** (`ClassificationResult` **ya normalizada**, o `None`) | router (scores + indicador canónico), data (heads + entidades normalizadas), rag (entidades para el prompt/filtro RAG) |
-| `classification_status` | `str` | **classify** (`"ok"` \| `"api_error"` \| `"normalize_error"`) | telemetría/logs (§7.1, implementada) |
-| `intent` | `IntentEnvelope` | router | memory, rag (label para el prompt) |
-| `calendar_intent` | `bool` | router (cabeza `calendario`) | rag → adapter (inyección del calendario) |
-| `route_decision` | `str` | router | conditional edge |
-| `router_scores` | `Dict[str, float]` | router | telemetría |
+| `session_id` | `str` | entrada / **ingest** (o uuid nuevo) | memory, rag (logs) |
+| `conversation_history` | `List[Dict[str, str]]` | **ingest** (ventana de memoria o entrada) | rag |
+| `classification` | `Any` (†) | **classify** (`ClassificationResult` **ya normalizada**, o `None`) | router (scores + indicador canónico), data (heads + entidades normalizadas), rag (entidades para el prompt/filtro RAG), memory (facts), suggestions |
+| `route_decision` | `str` | router — **única clave que publica**; seis valores: `data` \| `rag` \| `calendar` \| `chitchat` \| `econ_out_of_scope` \| `ambiguous` | conditional edge; fallback (elige su prompt); rag (calendario = `=="calendar"`); memory (label vía `intent_label_for_route`) |
+| `output` | `str` | nodo terminal → memory (agrega followups) | backend |
+
+La observabilidad **no está en el estado ni en canales aparte**: cada nodo la escribe en su
+logger — `[CLASSIFY_NODE] status=…`, `[ROUTER_NODE] PIBOT_TREE_ROUTE` (decisión + razón +
+scores), `[DATA_NODE] resolved entities (post-rules)` (con `applied_rules`), `cuadro=…`,
+`target_series=…`. El único canal `custom` es el del streaming de texto.
 
 (†) `classification` sigue anotado como `Any` con el comentario *"ClassificationResult, but
 typed late to avoid cycle"*: tiparlo directamente crearía un ciclo de imports entre
 `orchestrator.graph` y `orchestrator.classifier`. Ver propuesta de mejora §7.4 (sin cambios por
 esta migración).
 
-Tipos auxiliares en el mismo archivo:
-
-- `IntentEnvelope`: taxonomía nueva (`macro_cls`, `intent_cls`, `context_cls`) + claves legacy
-  (`intent`, `context_mode`). Lo produce el router.
-- `EntityPayload`: slot de entidad mergeada con **spans crudos** (indicador, actividad, región,
-  período, clasificadores `*_cls`, `timeseries`) — es un contrato distinto de
-  `classification.series.entities.normalized` (ver nota en §4.4 sobre por qué siguen siendo
-  spans crudos).
+No hay tipos auxiliares de entidades/intents en el estado: las entidades viven solo en
+`classification.series.entities` (raw + normalized) y el label de intención se deriva 1:1 de
+`route_decision` con `router.intent_label_for_route` donde se necesite (memoria, prompt rag).
 
 Helpers defensivos que usa ingest: `_ensure_text` (coerción a `str`) y `_ensure_list` (clona la
 lista de mensajes).
@@ -238,21 +231,16 @@ turno "listo para clasificar" (texto limpio, sesión resuelta, memoria conversac
 
 1. **Coerción del texto**: `question = _ensure_text(state.get("question", "")).strip()`.
 2. **Clonado del historial entrante**: `_ensure_list(state.get("conversation_history"))`.
-3. **Resolución de sesión**, en orden de prioridad: `context["session_id"]` →
-   `state["session_id"]` → `f"graph-{uuid.uuid4().hex}"`. El valor resuelto se re-inyecta en
-   `context["session_id"]`.
+3. **Resolución de sesión**: `state["session_id"]` → `f"graph-{uuid.uuid4().hex}"`.
 4. **Priming de memoria**, solo si hay `memory_adapter` y `session_id`, dentro de un único
    `try/except`:
-   - `user_turn_id = memory_adapter.on_user_turn(session_id, question)` — registra el turno del
+   - `memory_adapter.on_user_turn(session_id, question)` — registra el turno del
      usuario (solo si `question` no está vacía).
    - `memory_adapter.get_window_for_llm(session_id)` — si devuelve ventana, **reemplaza** el
      `conversation_history` entrante.
-   - `load_previous_agent_state(memory_adapter, session_id)` — snapshot del estado del turno
-     anterior → clave `history`.
    - Cualquier excepción se degrada en silencio: un fallo de memoria nunca tumba el grafo.
-5. **Construcción del estado de salida**: devuelve un `AgentState` con `question`, `history`,
-   `conversation_history`, `context`, `session_id`, `entities: []` (siempre vacío: el merge real
-   lo hace el router) y, solo si existe, `user_turn_id`.
+5. **Construcción del estado de salida**: devuelve un `AgentState` con `question`,
+   `session_id` y `conversation_history`.
 
 ### 3.2 Diagrama de secuencia
 
@@ -262,38 +250,28 @@ sequenceDiagram
     participant G as LangGraph
     participant I as ingest_node
     participant M as memory_adapter
-    participant S as session.py
 
-    G->>I: state (question, context?, session_id?)
+    G->>I: state (question, session_id?)
     I->>I: _ensure_text(question).strip()
-    I->>I: resolver session_id (context - state - uuid nuevo)
+    I->>I: resolver session_id (state - uuid nuevo)
     alt hay memory_adapter y session_id
         I->>M: on_user_turn(session_id, question)
-        M-->>I: user_turn_id
         I->>M: get_window_for_llm(session_id)
         M-->>I: conversation_history (ventana)
-        I->>S: load_previous_agent_state(adapter, session_id)
-        S->>M: load_checkpoint(session_id)
-        M-->>S: {checkpoint: {agent_state: ...}}
-        S-->>I: snapshot filtrado por whitelist
     else fallo de memoria
         I->>I: logger.debug (degradacion silenciosa)
     end
-    I-->>G: {question, history, conversation_history, context, session_id, entities: [], user_turn_id?}
+    I-->>G: {question, session_id, conversation_history}
 ```
 
-### 3.3 El snapshot previo (`history`)
+### 3.3 Sin estado inter-turno en el grafo
 
-`load_previous_agent_state` (`orchestrator/graph/session.py`) llama
-`memory_adapter.load_checkpoint(session_id)`, navega `checkpoint → agent_state` y filtra el
-resultado con la **whitelist** de `_coerce_agent_state`: `question`, `session_id`, `intent`,
-`classification`, `route_decision`, `entities`, `history`, `conversation_history`, `context`,
-`user_turn_id`, `output`. Cada valor se `deepcopy`-a, así el snapshot es inmune a mutaciones
-posteriores.
-
-El simétrico `persist_agent_state` corre al final del turno (nodo memory) y guarda el mismo
-contrato — por eso `history` puede anidar recursivamente (`history.history...`);
-`extract_latest_entity_from_history` lo recorre con tope de 5 niveles.
+El checkpoint explícito `agent_state` y el backfill de entidades entre turnos fueron
+eliminados: todo turno se procesa standalone. La memoria por sesión que sí persiste vive
+fuera del estado del grafo — la conversación en `session_turns`
+(`on_user_turn`/`on_assistant_turn`) y los facts de clasificación en `session_facts`
+(`set_facts`, nodo memory). Si la fase 2 de followup se retoma, deberá reintroducir la
+persistencia de entidades.
 
 ---
 
@@ -317,35 +295,38 @@ Todo el archivo `classify.py` se reduce, en la práctica, a:
 try:
     classification = classify_question(question)
 except Exception:
-    return {"classification": None, "classification_status": "api_error"}
+    logger.exception("[CLASSIFY_NODE] status=api_error …")
+    return {"classification": None}
 
 try:
-    normalize_classification(classification)
-    status = "ok"
+    resolve_entities(classification)
+    logger.info("[CLASSIFY_NODE] status=ok")
 except Exception:
-    status = "normalize_error"
+    logger.exception("[CLASSIFY_NODE] status=normalize_error …")   # normalized queda VACÍO
+
+return {"classification": classification}
 ```
 
-(ver el archivo real para el logging y el `return` completo). Este diseño es intencional: un
-nodo de grafo no debería cargar implementación — solo invocar y traducir resultados/errores a
-claves del estado. La implementación de cada paso vive donde puede tipar correctamente sus
-dependencias (ver §0, "Ajuste posterior").
+Este diseño es intencional: un nodo de grafo no debería cargar implementación — solo invocar y
+traducir resultados a claves del estado. La implementación de cada paso vive donde puede tipar
+correctamente sus dependencias (ver §0, "Ajuste posterior"). El status **no es una clave del
+estado**: nadie decide con él, así que queda en el log del nodo.
 
 ### 4.1 Contrato
 
 - **Lee del estado:** únicamente `question`. El historial conversacional **no participa** en la
   clasificación ni en la normalización (decisión explícita, sin cambios) — cada turno se
   clasifica standalone; el seguimiento (followup) quedó pospuesto a una fase 2.
-- **Escribe:** `classification` (`ClassificationResult` con `series.entities.normalized`
-  poblado, o `None` si el fetch falló) y `classification_status` (`"ok" | "api_error" |
-  "normalize_error"`, ver §7.1 — implementada).
-- **Errores — DOS niveles independientes, cada uno marca su propio status:**
+- **Escribe:** una sola clave, `classification` (`ClassificationResult` con
+  `series.entities.normalized` poblado, o `None` si el fetch falló). El status
+  (`"ok" | "api_error" | "normalize_error"`) va al log `[CLASSIFY_NODE]`, no al estado.
+- **Errores — DOS niveles independientes, cada uno con su propia degradación observable:**
   1. Si `classify_question` falla (intent-api caída, timeout, payload ilegible):
-     `classification = None`, `classification_status = "api_error"`. El router no encuentra
-     scores y decide `fallback/ambiguous`.
-  2. Si `classify_question` tuvo éxito pero `normalize_classification` falla (bug de
+     `classification = None` (status `api_error` en el log). El router no encuentra
+     scores y decide `ambiguous`.
+  2. Si `classify_question` tuvo éxito pero `resolve_entities` falla (bug de
      normalización, entrada inesperada del vocabulario): la excepción se atrapa **por
-     separado**, `classification_status = "normalize_error"` y `classification` sigue siendo
+     separado** (status `normalize_error` en el log) y `classification` sigue siendo
      el objeto crudo con `series.entities.normalized == {}`. El router **sigue pudiendo
      rutear** (los scores de `routing` no dependen de la normalización) — solo se pierden las
      entidades canónicas para ese turno. Esta separación es deliberada: antes de esta migración
@@ -353,7 +334,7 @@ dependencias (ver §0, "Ajuste posterior").
      un `try/except` compartido con `classify_question` habría convertido cualquier bug de
      normalización en una caída total del ruteo — inaceptable para un turno que iba a `rag` o
      `fallback` y nunca necesitaba las entidades.
-  3. Si ambos pasos tienen éxito: `classification_status = "ok"`.
+  3. Si ambos pasos tienen éxito: status `ok`.
 
 ### 4.2 Paso a paso — Fase 1: fetch crudo (`classifier_agent.py`)
 
@@ -489,7 +470,7 @@ sequenceDiagram
     end
 
     Note over C: try/except #2 — si los pasos 1/2 fallan: classification sigue<br/>siendo válida (routing scores intactos) y el router rutea igual
-    C-->>G: {classification, classification_status}
+    C-->>G: {classification}   (status → log del nodo)
 ```
 
 Los tres helpers del parseo de la Fase 1 (`_coerce_entities_payload`, `HeadPrediction.from_payload`,
@@ -519,12 +500,10 @@ El nodo **fallback** sigue sin pasar por el adapter: invoca el chat directo con 
 del caso + la pregunta (garantía estructural de que no se filtra historia ni señales del
 clasificador).
 
-**Nota sobre `state["entities"]` (el `EntityPayload` que puebla el router):** este es un
-contrato *distinto* de `classification.series.entities.normalized` y **sigue mergeando spans
-crudos**, no valores canónicos. Es el slot que consumen `session.py` (backfill entre turnos) y
-`suggestions.py` (followups); cambiar su contrato a valores normalizados es una migración aparte,
-no cubierta aquí — ver nota en `router.py` (`# entities[0]... sigue mergeando los spans crudos
-del turno actual, no los valores normalizados`).
+**Nota:** `state["entities"]` fue eliminado del contrato del grafo. Las entidades viven solo
+en `classification.series.entities` (raw + normalized); `suggestions.py` y los facts de
+memoria leen directamente `normalized`, y los fallbacks conservadores del nodo data leen
+`raw` de forma local (sin publicarlo en el estado).
 
 ---
 
@@ -708,19 +687,19 @@ Cómo se va poblando el `AgentState` a lo largo del turno (las claves en cada ca
 
 ```mermaid
 flowchart TB
-    IN["entrada del turno<br/>question, context?, session_id?,<br/>conversation_history?"]
-    ING["ingest<br/>question (strip), session_id, context,<br/>conversation_history (ventana memoria),<br/>history (snapshot previo), entities=[ ],<br/>user_turn_id?"]
+    IN["entrada del turno<br/>question, session_id?,<br/>conversation_history?"]
+    ING["ingest<br/>question (strip), session_id,<br/>conversation_history (ventana memoria)"]
     CLS["classify<br/>classification: ClassificationResult<br/>YA NORMALIZADA (series.entities.normalized<br/>+ req_form corregido)"]
-    RTR["router<br/>route_decision, router_scores,<br/>routing_reason, calendar_intent,<br/>fallback_case?, intent (envelope),<br/>entities (merge spans crudos + backfill)"]
-    DATA["data<br/>apply_business_rules →<br/>data_params, series_fetch_*, output"]
-    RAG["rag<br/>output (deriva intent_label, entities YA<br/>normalizadas y calendar_intent del estado)"]
-    FBK["fallback<br/>output (según fallback_case)"]
-    MEM["memory<br/>persist_agent_state (snapshot → checkpoint)"]
+    RTR["router<br/>route_decision (6 valores)<br/>traza → log [ROUTER_NODE]"]
+    DATA["data<br/>apply_business_rules → output<br/>traza → log [DATA_NODE]"]
+    RAG["rag<br/>output (label y calendario derivados<br/>de route_decision; entidades normalizadas<br/>de classification)"]
+    FBK["fallback<br/>output (según route_decision)"]
+    MEM["memory<br/>on_assistant_turn + facts"]
 
     IN --> ING --> CLS --> RTR
-    RTR -->|"scores: macro≥τ, scope≥τ, data gana"| DATA
-    RTR -->|"calendario o metodologia ganan"| RAG
-    RTR -->|"macro o scope bajo umbral, o ambiguo"| FBK
+    RTR -->|"data"| DATA
+    RTR -->|"rag · calendar"| RAG
+    RTR -->|"chitchat · econ_out_of_scope · ambiguous"| FBK
     DATA --> MEM
     RAG --> MEM
     FBK --> MEM
@@ -747,7 +726,7 @@ Puntos clave del flujo:
    el router llega con las entidades ya resueltas — la excepción desaparece junto con el código
    que la manejaba.
 5. **Degradación en cadena, con un matiz nuevo**: intent-api caída → `classification=None` →
-   `router_scores` ausentes → `fallback/ambiguous`. Pero si el fetch funciona y solo falla la
+   scores ausentes → `route_decision="ambiguous"`. Pero si el fetch funciona y solo falla la
    normalización, `classification` sigue siendo válida — el router rutea con normalidad y solo
    `data`/`rag` ven `entities.normalized` vacío para ese turno (degradación parcial, no total;
    ver §4.1).
@@ -851,26 +830,31 @@ Claves de lectura del ejemplo:
 Cada propuesta indica el problema observado, la mejora sugerida y su trade-off. Se conserva la
 numeración del documento anterior; las resueltas por esta migración quedan marcadas ✅.
 
-### 7.1 Estado de error explícito para la clasificación — ✅ implementada
+### 7.1 Estado de error explícito para la clasificación — ✅ resuelta, luego movida al log
 
 - **Problema (histórico).** `classification=None` era ambiguo: podía significar "intent-api
-  caída", "payload ilegible" o "aún no clasificado". Esta migración sumó un tercer estado que
+  caída", "payload ilegible" o "aún no clasificado". A eso se sumó un tercer estado que
   tampoco se distinguía explícitamente: "clasificación OK, normalización falló"
   (`classification` no-`None` pero `series.entities.normalized == {}`).
-- **Solución aplicada.** `AgentState["classification_status"]` (`"ok" | "api_error" |
-  "normalize_error"`), poblado por `classify_node` en cada uno de sus dos `try/except` (§4.1).
-  No se incluyó `"parse_error"` como estado separado: un payload ilegible hoy revienta dentro
-  de `classify_question` y cae en `"api_error"` — separarlo exigiría que
-  `_classify_via_predict_api` distinga fallo de red de fallo de parseo, que no distingue hoy.
-  Cubierto por `tests/test_agent_graph_streaming.py`
-  (`test_classify_node_reports_api_error_status`,
-  `test_classify_node_reports_normalize_error_status`).
-- **Pendiente real.** El campo se escribe pero **nadie lo consume todavía** (ni router, ni
-  dashboards) — es telemetría pura por ahora. El router podría, por ejemplo, elegir un
-  `fallback_case` específico ante `"api_error"` (mensaje honesto de "servicio no disponible" en
-  vez de pedir clarificación como si la pregunta fuera ambigua); no se implementó porque no era
-  parte del pedido original y cambia UX, no solo observabilidad.
-- **Trade-off.** Una clave más en el estado; mínimo.
+- **Solución aplicada (v1).** Un campo `AgentState["classification_status"]` (`"ok" |
+  "api_error" | "normalize_error"`), poblado por `classify_node` en cada uno de sus dos
+  `try/except` (§4.1). No se incluyó `"parse_error"` como estado separado: un payload ilegible
+  revienta dentro de `classify_question` y cae en `"api_error"` — separarlo exigiría que
+  `_classify_via_predict_api` distinga fallo de red de fallo de parseo, que no distingue.
+- **Solución actual (v2).** El campo **salió del estado**: nunca tuvo consumidor (ni router,
+  ni nodos, ni dashboards) y el estado es el contrato de decisiones, no el de observabilidad.
+  El status se emite ahora en el log del nodo (`[CLASSIFY_NODE] status=…`), junto al resto de
+  la observabilidad del turno. **Nada se perdió como señal**: las dos degradaciones siguen siendo
+  observables directamente en el objeto (`classification is None` / `normalized == {}`), que
+  es lo que los consumidores realmente miran, y los `logger.exception` siguen registrando la
+  traza completa. Cubierto por `tests/test_agent_graph_streaming.py`
+  (`test_classify_node_degrades_to_none_when_api_fails`,
+  `test_classify_node_leaves_normalized_empty_when_rules_fail`).
+- **Pendiente real.** El router podría elegir una ruta de fallback específica ante un fallo de
+  la API (mensaje honesto de "servicio no disponible" en vez de pedir clarificación como si la
+  pregunta fuera ambigua). Hoy `classification is None` ya es señal suficiente para
+  implementarlo sin reintroducir el campo; no se hizo porque cambia UX, no solo observabilidad.
+- **Trade-off.** Cero claves en el estado; el detalle exige leer el stream o los logs.
 
 ### 7.2 Resiliencia del cliente HTTP
 
@@ -960,7 +944,7 @@ Sin cambios respecto del documento anterior (ya estaba resuelta antes de esta mi
 
 | # | Propuesta | Esfuerzo | Impacto |
 |---|---|---|---|
-| 7.1 | ~~`classification_status` explícito~~ | — | ✅ Implementada: campo poblado, aún sin consumidores (telemetría pura) |
+| 7.1 | ~~Estado de error explícito~~ | — | ✅ Resuelta: las degradaciones son observables en `classification` (None / `normalized` vacío); el status queda en el log del nodo, no en el estado |
 | 7.4 | Tipar `classification` (`TYPE_CHECKING`) | Bajo | DX / chequeo estático |
 | 7.2 | Retries con backoff en `post_json` | Bajo | Menos fallbacks por errores transitorios |
 | 7.7 | ~~Helper compartido de canonicalización~~ | — | ✅ Implementada: router lee entidades ya normalizadas, sin canonicalización propia |

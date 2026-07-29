@@ -295,9 +295,6 @@ def handle_no_series(
     return {
         "output": text,
         "entities": entities,
-        "parsed_point": None,
-        "parsed_range": None,
-        "series": None,
         "data_classification": asdict(ent),
     }
 

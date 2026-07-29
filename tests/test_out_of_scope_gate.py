@@ -1,7 +1,7 @@
 """Tests del nodo fallback unificado (3 casos) y su sanitizador compartido.
 
-Con el router de árbol, todos los casos fuera de flujo convergen en UN nodo
-(`make_fallback_node`), diferenciado por ``state["fallback_case"]`` que
+Con el router de árbol, todas las rutas fuera de flujo convergen en UN nodo
+(`make_fallback_node`), diferenciado por ``state["route_decision"]`` que
 escribe el router (la política de ruteo se testea en tests/test_tree_router.py;
 las garantías por-pregunta viven en la suite de evaluación del modelo setfit):
 
@@ -67,7 +67,7 @@ class _FakeAdapter:
 @pytest.mark.parametrize("question", SAMPLE_OOS_QUESTIONS)
 def test_econ_oos_emits_guardrail_and_suggestion(question: str):
     node = make_fallback_node(llm_adapter=None)  # forzamos texto determinístico
-    out = node({"question": question, "fallback_case": "econ_out_of_scope"})
+    out = node({"question": question, "route_decision": "econ_out_of_scope"})
     assert out["output"].startswith(OUT_OF_SCOPE_GUARDRAIL)
     assert "\n\n" in out["output"]
     body = out["output"].split("\n\n", 1)[1]
@@ -81,7 +81,7 @@ def test_econ_oos_emits_guardrail_and_suggestion(question: str):
 
 def test_econ_oos_uses_deterministic_suggestion_without_adapter():
     node = make_fallback_node(llm_adapter=None)
-    out = node({"question": "cuál es el dólar", "fallback_case": "econ_out_of_scope"})
+    out = node({"question": "cuál es el dólar", "route_decision": "econ_out_of_scope"})
     assert OUT_OF_SCOPE_FALLBACK_SUGGESTION in out["output"]
 
 
@@ -89,7 +89,7 @@ def test_econ_oos_guardrail_not_dependent_on_llm_reply():
     """La línea dura sale siempre, aunque el LLM se fugue (salida rechazada)."""
     adapter = _FakeAdapter(reply="El dólar cerró en $950 y la TPM está en 5%.")
     node = make_fallback_node(adapter)
-    out = node({"question": "cuál es el dólar", "fallback_case": "econ_out_of_scope"})
+    out = node({"question": "cuál es el dólar", "route_decision": "econ_out_of_scope"})
     assert out["output"].startswith(OUT_OF_SCOPE_GUARDRAIL)
     assert OUT_OF_SCOPE_FALLBACK_SUGGESTION in out["output"]
     assert "dólar" not in out["output"].split("\n\n", 1)[1].lower()
@@ -103,7 +103,7 @@ def test_econ_oos_guardrail_not_dependent_on_llm_reply():
 def test_chitchat_accepts_valid_greeting_reply():
     adapter = _FakeAdapter()
     node = make_fallback_node(adapter)
-    out = node({"question": "hola", "fallback_case": "chitchat"})
+    out = node({"question": "hola", "route_decision": "chitchat"})
     assert "IMACEC" in out["output"]
     assert not out["output"].startswith(OUT_OF_SCOPE_GUARDRAIL)
     assert out["output"] != FALLBACK_SAFE_TEXT
@@ -112,7 +112,7 @@ def test_chitchat_accepts_valid_greeting_reply():
 def test_chitchat_sanitizes_forbidden_topics():
     adapter = _FakeAdapter(reply="El IPC de marzo fue 0,4%. También te puedo contar del PIB.")
     node = make_fallback_node(adapter)
-    out = node({"question": "cuál es el ipc", "fallback_case": "chitchat"})
+    out = node({"question": "cuál es el ipc", "route_decision": "chitchat"})
     assert out["output"] == FALLBACK_SAFE_TEXT
     assert "ipc" not in out["output"].lower()
 
@@ -120,13 +120,13 @@ def test_chitchat_sanitizes_forbidden_topics():
 def test_chitchat_rejects_reply_without_scope_anchor():
     adapter = _FakeAdapter(reply="¡Hola! ¿En qué te puedo ayudar hoy?")
     node = make_fallback_node(adapter)
-    out = node({"question": "hola", "fallback_case": "chitchat"})
+    out = node({"question": "hola", "route_decision": "chitchat"})
     assert out["output"] == FALLBACK_SAFE_TEXT
 
 
 def test_chitchat_uses_safe_text_without_adapter():
     node = make_fallback_node(None)
-    out = node({"question": "hola", "fallback_case": "chitchat"})
+    out = node({"question": "hola", "route_decision": "chitchat"})
     assert out["output"] == FALLBACK_SAFE_TEXT
 
 
@@ -137,7 +137,7 @@ def test_chitchat_uses_safe_text_without_adapter():
 
 def test_ambiguous_uses_clarification_safe_text_without_adapter():
     node = make_fallback_node(None)
-    out = node({"question": "dame más detalles", "fallback_case": "ambiguous"})
+    out = node({"question": "dame más detalles", "route_decision": "ambiguous"})
     assert out["output"] == AMBIGUOUS_SAFE_TEXT
 
 
@@ -149,7 +149,7 @@ def test_missing_case_defaults_to_ambiguous():
 
 def test_unknown_case_defaults_to_ambiguous():
     node = make_fallback_node(None)
-    out = node({"question": "algo raro", "fallback_case": "no-existe"})
+    out = node({"question": "algo raro", "route_decision": "no-existe"})
     assert out["output"] == AMBIGUOUS_SAFE_TEXT
 
 
@@ -165,7 +165,7 @@ def test_generation_never_sees_conversation_memory():
     node = make_fallback_node(adapter)
     state = {
         "question": "hola",
-        "fallback_case": "chitchat",
+        "route_decision": "chitchat",
         "conversation_history": [
             {"role": "user", "content": "me llamo Pedro y estudio economía"},
             {"role": "assistant", "content": "Hola Pedro"},
@@ -187,7 +187,7 @@ def test_generation_error_falls_back_to_safe_text():
 
     adapter = SimpleNamespace(_chat=_BrokenChat())
     node = make_fallback_node(adapter)
-    out = node({"question": "recomiéndame un libro", "fallback_case": "chitchat"})
+    out = node({"question": "recomiéndame un libro", "route_decision": "chitchat"})
     assert out["output"] == FALLBACK_SAFE_TEXT
 
 

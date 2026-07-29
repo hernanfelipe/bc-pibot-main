@@ -46,18 +46,18 @@ flowchart LR
    `ClassificationResult` con `router_scores` (setfit: `macro`, `scope`, `data`, `metodologia`,
    `calendario`) + entidades NER crudas (JointBERT) — única fuente de verdad del modelo en el estado.
 3. **router** ([`graph/nodes/router.py`](./graph/README.md)) aplica el **árbol de decisión** con
-   umbrales (`ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`):
-   `macro<τ` → fallback caso `chitchat`; `scope<τ` → fallback caso `econ_out_of_scope`;
-   si no, gana la cabeza de tipo con mayor score (`calendario` → rag con inyección de calendario,
-   `data` → data, `metodologia` → rag); ninguna sobre el piso → fallback caso `ambiguous`.
-   Rellena entidades con el historial (el NER del turno actual pisa el backfill) y deja
-   `routing_reason` + `fallback_case` auditables. Score bajo o ausente nunca continúa árbol abajo.
+   umbrales (`ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`) y publica
+   una sola clave, `route_decision`, con seis valores: `macro<τ` → `chitchat`; `scope<τ` →
+   `econ_out_of_scope`; si no, gana la cabeza de tipo con mayor score (`calendario` →
+   `calendar`, `data` → `data`, `metodologia` → `rag`); ninguna sobre el piso → `ambiguous`.
+   El `routing_reason` y los scores salen por el log `[ROUTER_NODE] PIBOT_TREE_ROUTE`.
+   Score bajo o ausente nunca continúa árbol abajo.
 4. **data** construye `ResolvedEntities`, aplica las reglas de negocio
    (`apply_business_rules`, ver [`rules/`](./rules/README.md)) y produce la fase
    metodológica, tablas, markers de CSV/gráfico y follow-ups.
 5. **rag** alimenta `LLMAdapter` con el retriever creado por `rag/rag_factory.py` (PGVector/FAISS/Chroma);
-   con `calendar_intent=True` inyecta el calendario de publicaciones y el link canónico en el footer.
-6. **fallback** (unificado, 3 casos según `fallback_case`): saluda e invita (`chitchat`); emite el
+   en la ruta `calendar` inyecta el calendario de publicaciones y el link canónico en el footer.
+6. **fallback** (unificado, 3 rutas según `route_decision`): saluda e invita (`chitchat`); emite el
    guardrail fijo "Esta IA responde solamente consultas del PIB e IMACEC" + sugerencia sanitizada
    (`econ_out_of_scope`: IPC, TPM, dólar, UF…); o pide clarificación ofreciendo dato/metodología/
    calendario (`ambiguous`). NUNCA responde el tema fuera de alcance ni usa memoria conversacional
@@ -83,8 +83,9 @@ flowchart LR
 ## Contrato de streaming
 - `_emit_stream_chunk` envía cada fragmento a `StreamWriter` y al runtime (`custom` event). La UI
    muestra los chunks tal cual llegan y detecta markers (`##CSV_DOWNLOAD_START`, `##CHART_START`).
-- `Topic(str, accumulate=True)` en `AgentState.stream_chunks` conserva el historial para pruebas con
-  `tools/debug_graph_stream.py` o `tools/debug_llm_stream.py`.
+- El streaming no pasa por el `AgentState`: la clave `stream_chunks` existe solo en el evento
+  `custom` que emite el writer (inspeccionable con `tools/debug_graph_stream.py`). La
+  trazabilidad tampoco: va por los logs de cada nodo (`[ROUTER_NODE]`, `[DATA_NODE]`, …).
 - Los nodos pueden adjuntar metadata usando `updates` (estado) para que el cliente muestre barras de
   progreso o banners reutilizables.
 
@@ -196,7 +197,7 @@ SERIES_EMBEDDINGS {
 ```
 
 ### Utilidad de tablas (Postgres)
-- **session_facts**: memoria estructurada por sesión. Guarda `macro_cls`, `intent_cls`, `context_cls`,
+- **session_facts**: memoria estructurada por sesión. Guarda `intent_cls`, `context_cls`,
    NER (`indicator`, `seasonality`, `activity`, `region`, `period`), y `session_payload` para suposiciones
    o preferencias del usuario.
 - **session_turns**: historial persistente (role/content/metadata) para ventanas de contexto.

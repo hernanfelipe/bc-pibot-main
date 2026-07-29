@@ -204,24 +204,24 @@ pero vive inline en el nodo. `rules/routing.py` quedó como código consumido so
 
 | ID | Regla | Ubicación | Trigger | Efecto |
 |---|---|---|---|---|
-| R1 | Árbol de decisión sobre scores | `router.py:103-168` (umbrales L53-55, env L78-90) | `TAU_MACRO=0.5`, `TAU_SCOPE=0.7`, `TAU_TYPE=0.5` (env `ROUTER_TAU_MACRO/SCOPE/TYPE`). Jerarquía: scores ausentes→fallback/ambiguous; `macro<0.5`→fallback/chitchat; `scope<0.7`→out_of_scope/econ_out_of_scope; mejor cabeza tipo ≥0.5 entre (calendario, data, metodologia) con desempate por orden de especificidad; ninguna ≥0.5→fallback/ambiguous; mapeo calendario→rag(+calendar_intent), metodologia→rag, data→data | decide `route_decision`, `calendar_intent`, `intent_label`, `fallback_case` — es decir, TODO el ruteo del grafo |
-| R2 | Override earliest rag→data | `router.py:231-248` | `decision=="rag"` ∧ `req_form_label=="earliest"` ∧ `first_indicator ∈ {pib, imacec}` (declarativo, sin regex) | re-enruta a data con `intent_label="value"`, `calendar_intent=False` (la consulta "primer dato del PIB" iba a metodología) |
-| R3 | Herencia de entidades entre turnos | `router.py:250-280` + `session.py:95-106` + `state.py:185-198` | hay entidad en el historial del checkpoint (profundidad máx 5) | backfill SIN overwrite de indicator/activity/seasonality/region/investment/price/frequency/period; luego el NER del turno actual PISA indicator/activity/seasonality/region/period/frequency. **`investment` y `price` se heredan pero NO los pisa el turno actual.** `indicator` se espeja en `indicador` |
-| R4 | `context_cls="standalone"` forzado | `router.py:283-308` (L291-292) | siempre | deshabilita el modo followup (fase 2 pospuesta); `macro_cls = 1 if score>=τ else 0` |
+| R1 | Árbol de decisión sobre scores | `router.py` (`resolve_tree_route`; umbrales por env `ROUTER_TAU_MACRO/SCOPE/TYPE`) | `TAU_MACRO=0.5`, `TAU_SCOPE=0.7`, `TAU_TYPE=0.5`. Jerarquía: scores ausentes→`ambiguous`; `macro<0.5`→`chitchat`; `scope<0.7`→`econ_out_of_scope`; mejor cabeza tipo ≥0.5 entre (calendario, data, metodologia) con desempate por orden de especificidad; ninguna ≥0.5→`ambiguous`; mapeo calendario→`calendar`, metodologia→`rag`, data→`data` | decide `route_decision` — la ÚNICA clave que publica; el resto (nodo destino, prompt del fallback, label de intención, inyección de calendario) se deriva de ella |
+| R2 | Override earliest rag→data | `router.py` | `decision ∈ {rag, calendar}` ∧ `req_form_label=="earliest"` ∧ `first_indicator ∈ {pib, imacec}` (declarativo, sin regex) | re-enruta a `data` (la consulta "primer dato del PIB" iba a metodología) |
+| R3 | ~~Herencia de entidades entre turnos~~ | — | **eliminada** (poda del AgentState: backfill, checkpoint `agent_state` y `session.py` borrados) | todo turno se procesa standalone; la fase 2 de followup deberá reintroducir persistencia de entidades |
+| R4 | ~~`context_cls="standalone"` forzado~~ | — | **eliminada** (el envelope `intent` ya no existe) | el label de intención se deriva 1:1 de `route_decision` (`intent_label_for_route`); no hay señal de contexto |
 
-- **Variables**: route_decision, intent_label, calendar_intent, fallback_case, entities.
+- **Variables**: `route_decision` (única).
 - **Overlap**: R1 reemplaza Rule05/Rule06/RuleGreeting (que siguen existiendo en `rules/routing.py`
   sin ser llamadas por el router). La blocklist textual de Rule05 reaparece en `fallback.py` (§6.1 F2).
 - **Migración**: R1 → **→ consolidar**: mover `resolve_tree_route` + umbrales a
   `rules/routing.py` (nueva RuleTree) y retirar (o marcar legacy) los predicados regex de
   Rule05/06/Greeting, para que el ruteo vuelva a tener una sola casa. R2 → **→ pipeline**
-  o RuleTree (es una regla de negocio declarativa). R3/R4 → **mantener** en el grafo
-  (mecánica de estado), pero documentar el contrato de herencia (los campos que pisa el turno).
+  o RuleTree (es una regla de negocio declarativa). R3/R4 → eliminadas.
 
-Reglas menores asociadas al grafo: `agent_graph.py:95-99` — `route_decision` desconocida →
-`fallback` (default seguro) y convergencia `out_of_scope`→nodo fallback (**mantener**);
-`session.py:15-78` — whitelist de claves persistidas en el checkpoint (**mantener**);
-`classify.py:44-50` — score default 1.0 al registrar intent-event (**mantener**).
+Reglas menores asociadas al grafo: `agent_graph.py` (`_route_from_router`) — `route_decision`
+desconocida → `ambiguous` (default seguro) y mapeo de las seis rutas a tres nodos
+(**mantener**); `classify.py` — dos `try/except` independientes que traducen cada fallo a una
+degradación observable (`classification=None` / `normalized` vacío) y loguean el status
+(**mantener**).
 
 ---
 
@@ -244,7 +244,7 @@ se responden.
 | D7 | Filtro fuerte por región | `data.py:277-290` | `region_ent` presente y el payload agrupa series multi-región (`classification_series.region`) | reduce `observations["series"]` a la región pedida (target_series/URL correctos) |
 | D8 | Filtro por price/seasonality/calc_mode | `data.py:292-347` | constraints presentes. **Regla estricta**: si se pidió seasonality y la serie NO la declara (`None`) → se descarta (L313-315). Si el filtro deja 0 → se ignora (fail-open) | el LLM no puede elegir la variante equivocada (enc vs co, sa vs nsa) |
 | D9 | Primer match / primera serie | `data.py:396-397,431-432` | `matches` no vacío | `observations = matches[0]`; `target_id = series[0].series_id` (no hay scoring: el orden del data_store decide) |
-| D10 | parsed_point/parsed_range según req_form | `data.py:427-428,442-443` | `req_form!="range"` → point = último período | qué punto/rango temporal reporta el contrato de salida |
+| D10 | ~~parsed_point/parsed_range según req_form~~ | — | **eliminada** en la poda del AgentState | el punto/rango era derivable de `period_ent` + `req_form_cls`, que quedan en el log `[DATA_NODE] resolved entities (post-rules)` |
 
 - **Overlap**: D4/D5 son "parches de compatibilidad" entre el clasificador y el catálogo, análogos
   en espíritu a Rule01/Rule07 pero operando sobre los kwargs de búsqueda, no sobre `ResolvedEntities`.
@@ -253,7 +253,7 @@ se responden.
   reglas que fijan `has_activity`/`has_investment`/price en `ResolvedEntities`, con `_trace`; riesgo
   bajo, cubierto por `tests/test_per_capita_regional_routing.py` y `tests/test_ahorro_externo_routing.py`).
   D2 → **→ consolidar** con el normalizer (la actividad debería llegar ya normalizada). D8 (la
-  sub-regla de seasonality estricta) → **→ response-rules** o documentar en `rules/seasonality`.
+  sub-regla de seasonality estricta) → **→ response-rules** o documentar en `rules/calc_mode`.
   D1, D3, D6, D7, D9, D10 → **mantener** (mecánica de búsqueda), documentadas aquí.
 
 ### 3.2 `orchestrator/data/catalog_data_search.py` — 5 reglas (filtro vivo del data_store)
@@ -477,7 +477,7 @@ Construcción del enlace BDE del footer (`_helpers.py:200-463`):
 | F2 | **Blocklist regex de temas prohibidos** | `fallback.py:38-59` (aplicado L82) | regex: `d[oó]lar(es)?`, `euro`, `yuan`, `yen`, `tipo\s+de\s+cambio`, `paridad(es)?`, `tpm`, `tasa\s+de\s+pol[ií]tica`, `ipc`, `inflaci[oó]n`, `uf`, `utm`, `bitcoin\|cripto`, `presidenta?`, `consejer[oa]s?`, `divisi[oó]n(es)?`, `hern[aá]n\s+fern[aá]ndez` | descarta la sugerencia del LLM si menciona esos temas |
 | F3 | Sanitizador de la sugerencia | `fallback.py:61-95` | siempre sobre el reply del LLM | elimina eco del guardrail; **exige** que la sugerencia mencione `\b(pib\|imacec)\b`; rechaza si empieza con markdown/viñeta; trunca a 320 chars en el último punto |
 | F4 | Textos seguros por caso | `fallback.py:108-124` | reply vacío o LLM caído | textos fijos por caso: chitchat / econ_out_of_scope / ambiguous |
-| F5 | Default de caso | `fallback.py:177-179` | `fallback_case` ausente o desconocido | → `ambiguous` |
+| F5 | Default de caso | `fallback.py` | `route_decision` ausente o fuera de las 3 rutas de fallback | → `ambiguous` |
 
 - **Overlap**: F2 duplica la blocklist de Rule05 (`rules/routing.py`) y la lista textual de
   `llm/system_prompt.py` (SPT2) — tercera copia de la política de alcance.
@@ -489,7 +489,7 @@ Construcción del enlace BDE del footer (`_helpers.py:200-463`):
 - **RAG1** Corrección de URL de calendario (`rag.py:25-43`): reemplaza URL antigua/alucinada o URL cruda por `CALENDAR_LINK_MD`.
 - **RAG2** Strip de calendario en el cuerpo (`rag.py:46-74`): elimina frases/bullets del cuerpo que referencian el link "calendario" (marcador de footer: "para mayor información").
 - **RAG3** Dedup body/footer (`rag.py:77-91`): si el link está en ambos, lo quita del footer.
-- **RAG4** Footer de metodología (`rag.py:116-166`): si `calendar_intent` → calendario SIEMPRE primera fuente; dedup por (docname, link); **máximo 2 fuentes**.
+- **RAG4** Footer de metodología (`rag.py`): si la ruta es `calendar` → calendario SIEMPRE primera fuente; dedup por (docname, link); **máximo 2 fuentes**.
 - **RAG5** Gates del footer (`rag.py:246-249,94-113`): no se adjunta si el output es un error de generación o si ya hay footer.
 - **Overlap**: complementan Rule06 (Rule06 detecta la intención de calendario→ruta; aquí se cura la salida).
 - **Migración**: **mantener** (post-procesamiento del nodo RAG), documentadas.
@@ -513,7 +513,7 @@ Construcción del enlace BDE del footer (`_helpers.py:200-463`):
 | ID | Regla | Ubicación | Efecto |
 |---|---|---|---|
 | LLM1 | **Calendario 2026 hardcodeado** | `llm_adapter.py:61-94` | `_CALENDAR_2026_ENTRIES`: fechas de publicación IMACEC/PIB/PIB regional embebidas en el código; `_build_calendar_text` (L97-124) filtra solo fechas futuras |
-| LLM2 | Inyección de calendario | `llm_adapter.py` (`_build_messages`) | cuando el parámetro `calendar_intent` es True (leído de `state["calendar_intent"]`, fijado por el router R1) |
+| LLM2 | Inyección de calendario | `llm_adapter.py` (`_build_messages`) | cuando el parámetro `calendar_intent` es True (el nodo rag lo deriva de `route_decision == "calendar"`, fijado por el router R1) |
 | LLM3 | Filtro RAG por metadatos | `llm_adapter.py:285-309` | keywords pib/imacec/estacionalidad/see100 → `topic`; refinado por entidades |
 | LLM4 | Gate de suficiencia RAG | `llm_adapter.py:40-58,347-350,406-414` | `RAG_MIN_DOCS=1`, `RAG_MIN_CONTEXT_CHARS=250`; si insuficiente → respuesta segura "sin evidencia"; contexto cap 8000 chars |
 | LLM5 | Ventana de historial | `llm_adapter.py:368-384` | últimos 8 turnos; el modo fallback IGNORA historial |
@@ -674,7 +674,7 @@ Leyenda de migración en §0.4.
 | D7 | filtro de series por región | `data.py:277-290` | vivo | — | mantener |
 | D8 | filtro price/seasonality/calc_mode (estricto) | `data.py:292-347` | vivo | Rule02 (dominio) | → response-rules (sub-regla seasonality) |
 | D9 | primer match / primera serie | `data.py:396-432` | vivo | — | mantener |
-| D10 | parsed_point/range | `data.py:427-443` | vivo | — | mantener |
+| D10 | parsed_point/range | — | **eliminada** (poda AgentState) | derivable del log post-rules | — |
 | CDS1–CDS5 | filtro del data_store | `data/catalog_data_search.py` | vivo | CDS3↔Rule13 | mantener + eliminar duplicado CLI |
 | CMP1–CMP2 | sinónimos de componentes | `component_normalizer.py` | vivo | dup V5 | → consolidar con _vocab |
 | RSP1 | orden de inyección de instrucciones | `response.py:355-506` | vivo | — | mantener (contrato del futuro pipeline response) |

@@ -249,10 +249,11 @@ class LLMAdapter:
     ):
         """Arma los mensajes del chat desde señales explícitas del estado.
 
-        ``intent_label`` viene del envelope del router (``intent_cls``),
-        ``entities`` de ``classification.series.entities`` (normalizadas si el
-        nodo data corrió; crudas en las rutas rag/fallback) y
-        ``calendar_intent`` de la cabeza ``calendario`` del router de árbol.
+        ``intent_label`` lo deriva el nodo rag de ``route_decision``
+        (``intent_label_for_route``), ``entities`` sale de
+        ``classification.series.entities.normalized`` y ``calendar_intent``
+        de ``route_decision == "calendar"``. Son parámetros de esta API, no
+        campos del ``AgentState``.
         """
         self._last_rag_sources = []
         self._rag_context_sufficient = True
@@ -264,7 +265,7 @@ class LLMAdapter:
                 system_content += f" Intento detectado: {intent_label}. Entidades: {entities or {}}."
             except Exception:
                 pass
-        # Inyecta el calendario cuando la cabeza `calendario` del router lo marcó
+        # Inyecta el calendario cuando el router decidió la ruta `calendar`
         if calendar_intent:
             system_content += _build_calendar_text()
         # Knowledge base (RAG) context

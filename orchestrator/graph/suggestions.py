@@ -56,19 +56,16 @@ def extract_chart_metadata_from_output(output: str) -> Optional[Dict[str, str]]:
 
 def generate_suggested_questions(state: AgentState) -> List[str]:
     suggestions: List[str] = []
-    entities = state.get("entities") or []
-    primary_entity = next((ent for ent in entities if isinstance(ent, dict)), None)
-    indicator = None
-    component = None
-    seasonality = None
-    period: Optional[str] = None
-    if primary_entity:
-        indicator = primary_entity.get("indicator") or primary_entity.get("indicador")
-        component = primary_entity.get("activity") or primary_entity.get("component")
-        seasonality = primary_entity.get("seasonality")
-    indicator = _coerce_indicator_value(indicator)
-    component = _coerce_indicator_value(component)
-    seasonality = _coerce_indicator_value(seasonality)
+    # Entidades normalizadas del turno (classification.series.entities.normalized).
+    classification = state.get("classification")
+    series = getattr(classification, "series", None) if classification is not None else None
+    signals = getattr(series, "entities", None)
+    normalized = getattr(signals, "normalized", None)
+    normalized = normalized if isinstance(normalized, dict) else {}
+    indicator = _coerce_indicator_value(normalized.get("indicator"))
+    component = _coerce_indicator_value(normalized.get("activity"))
+    seasonality = _coerce_indicator_value(normalized.get("seasonality"))
+    period: Optional[str] = _coerce_indicator_value(normalized.get("period"))
 
     if not indicator:
         suggestions.extend(

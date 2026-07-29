@@ -58,7 +58,6 @@ def test_rag_node_appends_footer_with_deduplicated_top2_sources():
         {
             "question": "explica metodología del pib",
             "conversation_history": [],
-            "intent": {"intent": "method"},
             "route_decision": "rag",
         },
         writer=_writer,
@@ -115,7 +114,6 @@ def test_rag_node_does_not_append_footer_when_generation_fails():
         {
             "question": "explica metodología del pib",
             "conversation_history": [],
-            "intent": {"intent": "method"},
             "route_decision": "rag",
         }
     )
@@ -146,7 +144,6 @@ def test_rag_node_does_not_duplicate_existing_footer_block():
         {
             "question": "explica metodología del pib",
             "conversation_history": [],
-            "intent": {"intent": "method"},
             "route_decision": "rag",
         }
     )

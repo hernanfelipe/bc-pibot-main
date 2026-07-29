@@ -1,23 +1,23 @@
 # Grafo LangGraph
 
 Controla la orquestación completa de cada turno. Todos los nodos comparten un `AgentState`
-centralizado y emiten chunks en vivo mediante LangGraph Topics + `StreamWriter`.
+centralizado y emiten chunks en vivo mediante eventos custom del `StreamWriter`.
 
 ## Topología
 
 ```mermaid
 flowchart TD
-    START((START)) --> IN["<b>ingest</b><br/>sesión + turn_id<br/>memoria → conversation_history"]
+    START((START)) --> IN["<b>ingest</b><br/>sesión + registro del turno<br/>memoria → conversation_history"]
 
     IN --> CL["<b>classify</b><br/>1 llamada HTTP a intent-api:<br/>setfit 5 cabezas → router_scores<br/>JointBERT NER → entidades"]
 
     CL --> RT{"<b>router</b><br/>árbol de decisión<br/>(función pura + umbrales)"}
 
     RT -->|"data"| DT["<b>data</b><br/>reglas de negocio + data_store<br/>function calling → cifras"]
-    RT -->|"metodologia / calendario"| RG["<b>rag</b><br/>retrieval PGVector<br/>calendar_intent: inyecta calendario"]
-    RT -->|"macro&lt;τ · scope&lt;τ · ambiguo"| FB["<b>fallback</b> unificado · 3 casos<br/>chitchat / econ OOS / ambiguo<br/>sin memoria · salida sanitizada"]
+    RT -->|"rag / calendar"| RG["<b>rag</b><br/>retrieval PGVector<br/>ruta calendar: inyecta calendario"]
+    RT -->|"chitchat / econ_out_of_scope<br/>/ ambiguous"| FB["<b>fallback</b> unificado · 3 rutas<br/>sin memoria · salida sanitizada"]
 
-    DT --> MM["<b>memory</b><br/>persiste turno + checkpoint<br/>+ sugerencias followup"]
+    DT --> MM["<b>memory</b><br/>persiste turno + facts<br/>+ sugerencias followup"]
     RG --> MM
     FB --> MM
     MM --> FIN((END))
@@ -32,10 +32,11 @@ flowchart TD
 
 Los tres primeros nodos (`ingest`, `classify`, `router`) son **deterministas y sin LLM**;
 los tres terminales generan la respuesta y `memory` cierra el turno. La arista condicional
-(`_route_from_router`, `agent_graph.py`) valida `route_decision` contra
-`{data, rag, fallback, out_of_scope}` — `fallback` y `out_of_scope` conservan sus strings
-(logs/memoria) pero **convergen en el nodo fallback unificado**, que diferencia el
-comportamiento por `state["fallback_case"]`. Cualquier valor desconocido cae a `fallback`.
+(`_route_from_router`, `agent_graph.py`) valida `route_decision` contra las **seis rutas**
+`{data, rag, calendar, chitchat, econ_out_of_scope, ambiguous}` y las mapea a tres nodos:
+`rag`/`calendar` → nodo rag (que deriva la inyección del calendario de la propia decisión)
+y `chitchat`/`econ_out_of_scope`/`ambiguous` → nodo fallback unificado (que las usa para
+elegir su prompt). Cualquier valor desconocido cae a `ambiguous`.
 
 ## Componentes principales (`agent_graph.py`)
 
@@ -43,11 +44,25 @@ comportamiento por `state["fallback_case"]`. Cualquier valor desconocido cae a `
 
 | Campo | Escrito por | Contenido |
 | --- | --- | --- |
-| `question`, `session_id`, `context`, `conversation_history`, `history`, `user_turn_id` | `ingest` | Pregunta saneada, sesión, ventana de memoria, snapshot del turno previo |
-| `classification` | `classify` | `ClassificationResult` (incluye `router_scores`) — única fuente de verdad de las señales del modelo |
-| `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag calendario + caso del fallback + envelope + entidades enriquecidas |
+| `question`, `session_id`, `conversation_history` | `ingest` | Pregunta saneada, sesión, ventana de memoria |
+| `classification` | `classify` | `ClassificationResult` (incluye los scores de ruteo) — única fuente de verdad de las señales del modelo. Degradaciones observables sin campo extra: `None` si la intent-api falló, `series.entities.normalized` vacío si fallaron las reglas |
+| `route_decision` | `router` | **Única clave que publica**: la decisión completa del árbol, seis valores (`data` \| `rag` \| `calendar` \| `chitchat` \| `econ_out_of_scope` \| `ambiguous`). El nodo fallback elige su prompt con ella, rag deriva la inyección del calendario, y el label de intent sale de `intent_label_for_route` |
 | `output` | terminal → `memory` | Texto final (memory agrega el bloque `##FOLLOWUP_*`) |
-| `stream_chunks` | terminales (vía writer) | Canal `Topic(str, accumulate=True)` para debug |
+
+**Nada de observabilidad vive en el estado ni en canales aparte.** Cada nodo la escribe
+en su logger, que es la fuente autoritativa:
+
+| Log | Qué trae |
+| --- | --- |
+| `[CLASSIFY_NODE] status=…` | `ok` \| `api_error` \| `normalize_error` |
+| `[ROUTER_NODE] PIBOT_TREE_ROUTE` | decisión, razón (`scope=0.31<0.70`) y los 5 scores |
+| `[DATA_NODE] resolved entities (post-rules)` | `ResolvedEntities` completo con `applied_rules` |
+| `[DATA_NODE] cuadro=… / target_series=… / search_output_payloads kwargs=…` | cuadro elegido, serie objetivo y filtros de búsqueda |
+
+El único canal `custom` es el del streaming de texto: `{"stream_chunks": texto}`
+(`_emit_stream_chunk`). Herramientas que necesitan la traza estructurada
+(`qa/run_detail.py`) instrumentan `stream_data_response` directamente; las demás
+(`qa/qa.py`) enganchan el logger `orchestrator` a su propio archivo.
 
 - `_ensure_backends()`: inicializa una sola vez los singletons `_MEMORY`,
   `_RAG_LLM`, `_FALLBACK_LLM`, `_CLASSIFY_STORE` (con degradación controlada si algún backend falla).
@@ -62,9 +77,8 @@ comportamiento por `state["fallback_case"]`. Cualquier valor desconocido cae a `
 ### `ingest` (`nodes/ingest.py`)
 
 Prepara el estado del turno: resuelve `session_id` (o genera `graph-<uuid>`), registra el turno
-del usuario en memoria (`on_user_turn` → `user_turn_id`), carga la ventana de conversación
-(`get_window_for_llm`, últimas 8 vueltas) y el snapshot del `AgentState` del turno anterior
-(`load_previous_agent_state` → `state["history"]`, sustrato del backfill de entidades).
+del usuario en memoria (`on_user_turn`) y carga la ventana de conversación
+(`get_window_for_llm`, últimas 8 vueltas).
 
 ### `classify` (`nodes/classify.py` + `classifier/classifier_agent.py`)
 
@@ -95,12 +109,12 @@ que lee los scores en orden jerárquico y **corta en cuanto una decisión resuel
 ```mermaid
 flowchart TD
     A["router_scores<br/>{macro, scope, data, metodologia, calendario}"] --> Q1{"P(macro) ≥ τ_macro (0.5)<br/>¿es macroeconómica?"}
-    Q1 -->|"no · saludo / off-topic"| F1["decision = fallback<br/>caso: chitchat"]
+    Q1 -->|"no · saludo / off-topic"| F1["decision = chitchat<br/>(→ nodo fallback)"]
     Q1 -->|sí| Q2{"P(scope) ≥ τ_scope (0.7)<br/>¿es PIB o IMACEC?<br/>⚠ gate crítico"}
-    Q2 -->|"no · IPC, TPM, dólar, UF, autoridades"| S1["decision = out_of_scope<br/>caso: econ_out_of_scope"]
+    Q2 -->|"no · IPC, TPM, dólar, UF, autoridades"| S1["decision = econ_out_of_scope<br/>(→ nodo fallback)"]
     Q2 -->|sí| Q3{"¿alguna cabeza de tipo ≥ τ_tipo (0.5)?<br/>max(data, metodologia, calendario)"}
-    Q3 -->|"no · ambigua / continuación"| F2["decision = fallback<br/>caso: ambiguous"]
-    Q3 -->|"gana calendario"| R1["decision = rag<br/>+ calendar_intent = True"]
+    Q3 -->|"no · ambigua / continuación"| F2["decision = ambiguous<br/>(→ nodo fallback)"]
+    Q3 -->|"gana calendario"| R1["decision = calendar<br/>(mapea al nodo rag)"]
     Q3 -->|"gana data"| D1["decision = data"]
     Q3 -->|"gana metodologia"| R2["decision = rag"]
 
@@ -112,32 +126,36 @@ flowchart TD
     class D1,R1,R2 ok
 ```
 
-| Paso | Condición | Decisión | `fallback_case` | `intent_cls` derivado |
+| Paso | Condición | `route_decision` | Nodo | Label derivado (`intent_label_for_route`) |
 |---|---|---|---|---|
-| 1 | `P(macro) < τ_macro` | `fallback` (saludo / off-topic) | `chitchat` | `other` |
-| 2 | `P(scope) < τ_scope` | `out_of_scope` → nodo fallback | `econ_out_of_scope` | `out_of_scope` |
-| 3 | gana `calendario` | `rag` + `calendar_intent=True` | — | `calendar` |
-| 3 | gana `data` | `data` | — | `value` |
-| 3 | gana `metodologia` | `rag` | — | `method` |
-| 4 | ninguna cabeza de tipo ≥ τ_tipo, o scores ausentes/inválidos | `fallback` | `ambiguous` | `other` |
+| 1 | `P(macro) < τ_macro` | `chitchat` | fallback | `other` |
+| 2 | `P(scope) < τ_scope` | `econ_out_of_scope` | fallback | `out_of_scope` |
+| 3 | gana `calendario` | `calendar` | rag | `calendar` |
+| 3 | gana `data` | `data` | data | `value` |
+| 3 | gana `metodologia` | `rag` | rag | `method` |
+| 4 | ninguna cabeza de tipo ≥ τ_tipo, o scores ausentes/inválidos | `ambiguous` | fallback | `other` |
+
+La decisión se materializa completa en `route_decision` — el nodo publica **esa única
+clave**. No hay flags, envelopes ni casos derivados en el estado: quien necesita el label de
+intención (memoria, prompt del rag) lo deriva 1:1 con `intent_label_for_route`, el nodo rag
+deriva la inyección del calendario de `route_decision == "calendar"` y el nodo fallback
+elige su prompt con las tres rutas que le llegan.
 
 Propiedades del diseño:
 
 - **Fallback absorbente**: score bajo, ausente o inválido en cualquier nivel **termina** en
-  el nodo fallback (con el caso que corresponda) — nunca continúa árbol abajo. Llegar a
-  `data`/`rag` exige ganar las tres decisiones con confianza.
+  una ruta de fallback — nunca continúa árbol abajo. Llegar a `data`/`rag`/`calendar` exige
+  ganar las tres decisiones con confianza.
 - **Desempate determinista** en el nivel 3: `calendario > data > metodologia` a igual score
   (un score mayor siempre gana a la prioridad).
 - **Umbrales por env**: `ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7` (crítico: un falso
   scope=1 manda una pregunta fuera de alcance al nodo de datos), `ROUTER_TAU_TYPE=0.5`.
-- **`routing_reason` auditable** en state y logs
-  (`[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=... | reason=scope=0.31<0.70`) — primera
-  herramienta para depurar ruteo y calibrar umbrales con tráfico real.
-- **Entidades**: fusiona en `entities[0]` la entidad del turno previo
-  (`extract_latest_entity_from_history`) sin sobreescribir, y encima aplica el NER del turno
-  actual **con** sobreescritura (la pregunta vigente manda sobre lo heredado).
-- **Followup pospuesto (fase 2)**: todo turno se clasifica `standalone`; del multi-turno solo
-  persiste el backfill de entidades anterior.
+- **`routing_reason` auditable** en el log del nodo, junto a los scores
+  (`[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=... | reason=scope=0.31<0.70 | scores={...}`)
+  — primera herramienta para depurar ruteo y calibrar umbrales con tráfico real.
+- **Followup pospuesto (fase 2)**: todo turno es standalone. El backfill de entidades entre
+  turnos fue eliminado junto con el checkpoint `agent_state`; si la fase 2 lo retoma, deberá
+  reintroducir la persistencia de entidades.
 
 El árbol vive como lógica del router y **no** como topología del grafo: los 5 scores llegan
 juntos de una sola llamada, así que niveles intermedios como nodos solo agregarían saltos y
@@ -159,23 +177,24 @@ Metodología y calendario. `LLMAdapter` en modo `rag` recupera del corpus (PGVec
 `topic`/`sector`/`seasonality`) con **guardrail de evidencia**: si `docs < RAG_MIN_DOCS` o el
 contexto es corto, responde el texto seguro sin llamar al LLM. Post-procesado determinista de
 la salida: higiene de URLs del calendario (`_fix_calendar_url`, `_strip_calendar_from_body`,
-`_dedup_calendar_refs`) y **footer metodológico** (máx. 2 fuentes). Cuando el router marcó
-`calendar_intent=True` (cabeza `calendario` — ya no regex), el adapter inyecta al prompt el
+`_dedup_calendar_refs`) y **footer metodológico** (máx. 2 fuentes). Cuando la ruta es
+`calendar` (cabeza `calendario` — ya no regex), el adapter inyecta al prompt el
 calendario de publicaciones 2026 filtrado a fechas futuras y el footer fuerza la referencia
-canónica al calendario como primera fuente.
+canónica al calendario como primera fuente; el nodo deriva el flag de
+`route_decision == "calendar"`.
 
-### `fallback` (`nodes/fallback.py`) — nodo unificado de 3 casos
+### `fallback` (`nodes/fallback.py`) — nodo unificado de 3 rutas
 
-Absorbe **todos** los casos fuera de flujo del árbol; el comportamiento y el prompt los
-selecciona `state["fallback_case"]` (lo escribe el router):
+Absorbe **todas** las rutas fuera de flujo del árbol; el comportamiento y el prompt los
+selecciona `state["route_decision"]` (lo escribe el router):
 
-| Caso | Trigger | Respuesta |
+| Ruta | Trigger | Respuesta |
 |---|---|---|
 | `chitchat` | `macro < τ` | Saludo cordial + invitación a consultar PIB/IMACEC (sin línea dura) |
 | `econ_out_of_scope` | `scope < τ` | **Guardrail fijo determinista** `"Esta IA responde solamente consultas del PIB e IMACEC."` emitido primero (no depende del LLM) + sugerencia sanitizada |
-| `ambiguous` | piso de tipo, scores ausentes/inválidos, o caso desconocido (default) | Clarificación: ofrece las 3 capacidades (dato / metodología / fechas de publicación) |
+| `ambiguous` | piso de tipo, scores ausentes/inválidos, o ruta desconocida (default) | Clarificación: ofrece las 3 capacidades (dato / metodología / fechas de publicación) |
 
-Garantías compartidas por los tres casos:
+Garantías compartidas por las tres rutas:
 
 1. **Sin memoria (estructural)**: la generación es UNA invocación directa
    `_chat.invoke([system(caso), human(pregunta)])` — no pasa por `_build_messages`, no existe
@@ -186,16 +205,16 @@ Garantías compartidas por los tres casos:
 3. **Respaldo determinístico por caso**: `FALLBACK_SAFE_TEXT` / `OUT_OF_SCOPE_FALLBACK_SUGGESTION`
    / `AMBIGUOUS_SAFE_TEXT` si el LLM falla o la salida no sobrevive el saneo.
 
-Los prompts por caso viven en `llm/system_prompt.py` (`build_fallback_message(case)`,
-**fuente única**). Las decisiones `fallback` y `out_of_scope` del router convergen aquí vía el
-mapa de aristas condicionales — los strings se conservan para logs y memoria.
+Los prompts por ruta viven en `llm/system_prompt.py` (`build_fallback_message(case)`,
+**fuente única**; sus claves son exactamente los tres nombres de ruta). Las tres convergen
+aquí vía el mapa de aristas condicionales.
 
 ### `memory` (`nodes/memory.py`)
 
 Cierra el turno: persiste la respuesta (`on_assistant_turn`, con metadata de gráficos),
-guarda facts de clasificación y el snapshot del `AgentState` (checkpoint vía `session.py`),
-y agrega el bloque `##FOLLOWUP_*` con 3 sugerencias de seguimiento (derivadas de las
-`entities` del state).
+guarda facts de clasificación (label derivado de `route_decision` + entidades normalizadas
+de `classification`), y agrega el bloque `##FOLLOWUP_*` con 3 sugerencias de seguimiento
+(derivadas de las entidades normalizadas de `classification`).
 Nota: el fallback **escribe** su turno aquí (continuidad de la conversación) aunque no **lea**
 memoria al generar.
 
@@ -203,8 +222,9 @@ memoria al generar.
 
 - Los nodos productores llaman `_emit_stream_chunk(chunk, writer)`; el backend recibe
   `{"stream_chunks": "texto"}` en el canal `custom` y lo reenvía como SSE tal cual llega.
+  Es el **único** uso del canal: la observabilidad va por los logs (ver arriba).
 - `graph.stream(..., stream_mode=["updates","custom"])` envía tanto cambios de estado como
-  eventos personalizados. Úsalo también en herramientas CLI (`tools/debug_graph_stream.py`).
+  los chunks. Así lo consume `backend/main.py`.
 - El nodo `fallback` es la excepción deliberada: buferea y emite un único chunk ya sanitizado
   (evita filtrar fragmentos prohibidos al stream).
 

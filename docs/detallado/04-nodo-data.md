@@ -31,7 +31,7 @@ flowchart TD
     C -->|match| D["_filter_series_by_entities\n(price/seasonality/calc_mode)"]
     D --> E["4. stream_data_response(payload)\nloop function calling OpenAI (streaming)"]
     E --> F["footer Fuente BDE + marcador ##CSV_DOWNLOAD (XLSX)"]
-    F --> G["retorno: output, series, parsed_point/range,\ndata_classification (con applied_rules)"]
+    F --> G["retorno: {output}\n(trazabilidad → logs [DATA_NODE])"]
 ```
 
 ### 1.1 Extracción de entidades (`data.py:42-181`)
@@ -200,7 +200,7 @@ Al final del stream, el nodo emite dos bloques que el frontend interpreta (detal
 
   El XLSX (openpyxl, 2 hojas: Metadatos + Datos) contiene el historial de la serie usada, o el cuadro completo como fallback.
 
-El retorno del nodo al grafo (`data.py:396-404`) incluye trazabilidad completa: `series` (id objetivo), `parsed_point`/`parsed_range` (período), y `data_classification` = `asdict(ResolvedEntities)` con `applied_rules` — visible en tests, QA y logs.
+El retorno del nodo al grafo (`data.py`) es solo `{output}`. La trazabilidad va **a los logs**: `[DATA_NODE] resolved entities (pre-rules)/(post-rules)` con el `asdict(ResolvedEntities)` completo (incluye `applied_rules`), `search_output_payloads kwargs=…`, `cuadro=… freq=… series_count=…` y `target_series=… source_url=…`. `qa/run_detail.py`, que necesita esos datos estructurados para su reporte (incluido `_url_debug`), los obtiene instrumentando `stream_data_response` — el payload que recibe ya trae `entities` y `observations`.
 
 ## Documentos relacionados
 

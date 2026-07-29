@@ -61,7 +61,7 @@ Semántica de cada *head*:
 | Head | Pregunta que responde | Para qué se usa |
 |---|---|---|
 | `routing.macro` | ¿Es una pregunta macroeconómica? | Nivel 1 del árbol: bajo umbral ⇒ fallback (saludo/off-topic) |
-| `routing.scope` | ¿Es sobre PIB o IMACEC? (IPC/TPM/dólar ⇒ 0) | Nivel 2: bajo umbral ⇒ fallback caso `econ_out_of_scope` |
+| `routing.scope` | ¿Es sobre PIB o IMACEC? (IPC/TPM/dólar ⇒ 0) | Nivel 2: bajo umbral ⇒ ruta `econ_out_of_scope` |
 | `routing.data` | ¿Pide un dato/cifra? | Nivel 3: gana ⇒ nodo DATA |
 | `routing.metodologia` | ¿Pide una explicación metodológica? | Nivel 3: gana ⇒ nodo RAG |
 | `routing.calendario` | ¿Pregunta por fechas de publicación? | Nivel 3: gana ⇒ RAG + inyección del calendario |
@@ -102,7 +102,7 @@ series.entities.normalized = resolved                    # solo el FINAL sale
 
 La separación es la idea central: **normalizar** es traducir lo que el usuario dijo (`"santiago"` → `metropolitana`); **las reglas** deciden lo que no dijo (si no mencionó estacionalidad, ¿cuál corresponde?). Son cosas distintas y por eso viven en paquetes distintos.
 
-> **⚠️ Por qué es una sola llamada.** La traducción por sí sola devuelve una cáscara —`activity` vacía (su vocabulario depende del indicador **final**), `indicator` vacío si el span era genérico, `period` como fechas sueltas en vez de rango—. Si eso se publicara y las reglas fallaran, el nodo DATA buscaría una serie con `activity: []`, **indistinguible** de *"el usuario no mencionó ninguna actividad"*: correría con basura sin poder detectarlo. Con `resolve_entities`, un fallo deja `normalized` **vacío** (`classification_status = "normalize_error"`), que el nodo DATA sí sabe manejar.
+> **⚠️ Por qué es una sola llamada.** La traducción por sí sola devuelve una cáscara —`activity` vacía (su vocabulario depende del indicador **final**), `indicator` vacío si el span era genérico, `period` como fechas sueltas en vez de rango—. Si eso se publicara y las reglas fallaran, el nodo DATA buscaría una serie con `activity: []`, **indistinguible** de *"el usuario no mencionó ninguna actividad"*: correría con basura sin poder detectarlo. Con `resolve_entities`, un fallo deja `normalized` **vacío** —detectable— que es justo lo que el nodo DATA sabe manejar (el detalle `normalize_error` queda en los logs y en el evento de trace).
 
 Corre en `classify` —y no en `data`, junto al resto de las reglas— por una **restricción dura del grafo**: el `router` lee `entities.normalized["indicator"]` y `rag` lee las entidades para el prompt, ambos **antes** de que el nodo `data` exista.
 
@@ -167,48 +167,48 @@ sequenceDiagram
 
 ## 3. Nodo `router`: el árbol de decisión
 
-El nodo `router` (`orchestrator/graph/nodes/router.py`) es el **cerebro del ruteo**. Su núcleo es `resolve_tree_route(scores, thresholds)`, una **función pura** (sin LLM, sin regex, sin IO) que lee los 5 scores del setfit en orden jerárquico y **corta en cuanto una decisión resuelve**. Su salida es `route_decision` ∈ {`data`, `rag`, `fallback`, `out_of_scope`} más `routing_reason` (auditable), `calendar_intent`, el `intent` envelope y las `entities` enriquecidas.
+El nodo `router` (`orchestrator/graph/nodes/router.py`) es el **cerebro del ruteo**. Su núcleo es `resolve_tree_route(scores, thresholds)`, una **función pura** (sin LLM, sin regex, sin IO) que lee los 5 scores del setfit en orden jerárquico y **corta en cuanto una decisión resuelve**; retorna `(decision, reason)`. La decisión se materializa completa en `route_decision` ∈ {`data`, `rag`, `calendar`, `chitchat`, `econ_out_of_scope`, `ambiguous`} — **la única clave que el nodo publica en el estado**. Los consumidores derivan el resto: el nodo fallback elige su prompt con la ruta, rag deriva el calendario de `route_decision == "calendar"` y el label de intención sale de `intent_label_for_route`. El `routing_reason` viaja por el evento `custom` de trace y por los logs.
 
 ```mermaid
 flowchart TD
     A["router_scores (setfit 5 cabezas)"] --> B{"P(macro) ≥ τ_macro (0.5)\n¿es macroeconómica?"}
-    B -- "no · saludo / off-topic" --> FB1["decision='fallback'\ncaso: chitchat"]
+    B -- "no · saludo / off-topic" --> FB1["decision='chitchat'\n(→ nodo fallback)"]
     B -- sí --> C{"P(scope) ≥ τ_scope (0.7)\n¿es PIB o IMACEC?"}
-    C -- "no · IPC, TPM, dólar, UF…" --> SC["decision='out_of_scope'\ncaso: econ_out_of_scope"]
+    C -- "no · IPC, TPM, dólar, UF…" --> SC["decision='econ_out_of_scope'\n(→ nodo fallback)"]
     C -- sí --> D{"¿alguna cabeza de tipo ≥ τ_tipo (0.5)?\nmax(data, metodologia, calendario)"}
-    D -- "no · ambigua / continuación" --> FB2["decision='fallback'\ncaso: ambiguous"]
+    D -- "no · ambigua / continuación" --> FB2["decision='ambiguous'\n(→ nodo fallback)"]
     D -- "gana data" --> DT["decision='data'"]
     D -- "gana metodologia" --> RG["decision='rag'"]
-    D -- "gana calendario" --> RGC["decision='rag'\n+ calendar_intent=True"]
+    D -- "gana calendario" --> RGC["decision='calendar'\n(mapea al nodo rag)"]
 ```
 
-Las decisiones `fallback` y `out_of_scope` convergen en el **nodo fallback
-unificado** ([06 §5](06-nodos-llm.md)); `fallback_case` determina el
-comportamiento (saludo / guardrail / clarificación).
+Las tres rutas `chitchat` / `econ_out_of_scope` / `ambiguous` convergen en el
+**nodo fallback unificado** ([06 §5](06-nodos-llm.md)), que las usa directamente
+para elegir su comportamiento (saludo / guardrail / clarificación).
 
 ### 3.1 La tabla del árbol
 
-| Paso | Condición | Decisión | `fallback_case` | Etiqueta derivada (`intent_cls`) |
+| Paso | Condición | `route_decision` | Nodo | Label derivado (`intent_label_for_route`) |
 |---|---|---|---|---|
-| 1 | `P(macro) < τ_macro` | `fallback` (saludo / off-topic) | `chitchat` | `other` |
-| 2 | `P(scope) < τ_scope` | `out_of_scope` → nodo fallback | `econ_out_of_scope` | `out_of_scope` |
-| 3 | gana `calendario` (≥ τ_tipo) | `rag` + `calendar_intent=True` | — | `calendar` |
-| 3 | gana `data` | `data` | — | `value` |
-| 3 | gana `metodologia` | `rag` | — | `method` |
-| 4 | ninguna cabeza de tipo ≥ τ_tipo, o scores ausentes/inválidos | `fallback` (ambigua / continuación / degradación) | `ambiguous` | `other` |
+| 1 | `P(macro) < τ_macro` | `chitchat` (saludo / off-topic) | fallback | `other` |
+| 2 | `P(scope) < τ_scope` | `econ_out_of_scope` | fallback | `out_of_scope` |
+| 3 | gana `calendario` (≥ τ_tipo) | `calendar` | rag | `calendar` |
+| 3 | gana `data` | `data` | data | `value` |
+| 3 | gana `metodologia` | `rag` | rag | `method` |
+| 4 | ninguna cabeza de tipo ≥ τ_tipo, o scores ausentes/inválidos | `ambiguous` (continuación / degradación) | fallback | `other` |
 
 - **Desempate determinista** en el nivel 3: `calendario > data > metodologia` (a igual score gana la más específica; un score mayor siempre gana a la prioridad).
 - **Umbrales por entorno** (`get_router_thresholds`): `ROUTER_TAU_MACRO=0.5`, `ROUTER_TAU_SCOPE=0.7`, `ROUTER_TAU_TYPE=0.5`. `τ_scope` es el **gate crítico** — un falso positivo ahí manda una pregunta fuera de alcance al nodo de datos — por eso exige más confianza.
-- **Propiedad de seguridad**: score bajo, ausente o inválido en cualquier nivel **termina** en el nodo fallback (con el caso que corresponda) — nunca continúa árbol abajo. Llegar a `data`/`rag` exige ganar las tres decisiones con confianza. Si las cabezas de ruteo (`routing`/`routing_tree`) no vinieron en la respuesta del API ⇒ `fallback` caso `ambiguous` con log de error.
-- **`routing_reason`**: cada decisión queda explicada en el state y en logs (`[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=... | reason=scope=0.31<0.70`). Es la herramienta de primera línea para depurar ruteo y, a futuro, calibrar los umbrales con tráfico real.
+- **Propiedad de seguridad**: score bajo, ausente o inválido en cualquier nivel **termina** en una ruta de fallback — nunca continúa árbol abajo. Llegar a `data`/`rag`/`calendar` exige ganar las tres decisiones con confianza. Si las cabezas de ruteo (`routing`/`routing_tree`) no vinieron en la respuesta del API ⇒ `ambiguous` con log de error.
+- **`routing_reason`**: cada decisión queda explicada en el log del nodo, junto a los scores (`[ROUTER_NODE] PIBOT_TREE_ROUTE | decision=... | reason=scope=0.31<0.70 | scores={...}`). Es la herramienta de primera línea para depurar ruteo y, a futuro, calibrar los umbrales con tráfico real.
 
 ### 3.2 Qué regex reemplazó cada rama
 
 | Rama del árbol | Regex/heurística eliminada |
 |---|---|
 | Nivel 1 (macro) → fallback | `RuleGreeting` (saludos por regex) |
-| Nivel 2 (scope) → fallback caso `econ_out_of_scope` | `Rule05_FueraDeAlcance` (blocklist/allowlist textual) |
-| Nivel 3 `calendario` | `Rule06_Calendario` (ruteo) **y** `_CALENDAR_KEYWORDS` (inyección del calendario en el RAG, ahora por flag `calendar_intent`) |
+| Nivel 2 (scope) → ruta `econ_out_of_scope` | `Rule05_FueraDeAlcance` (blocklist/allowlist textual) |
+| Nivel 3 `calendario` | `Rule06_Calendario` (ruteo) **y** `_CALENDAR_KEYWORDS` (inyección del calendario en el RAG, ahora derivada de la ruta `calendar`) |
 | Nivel 3 `data`/`metodologia` | `resolve_standalone_route` + override "valor desestacionalizado" |
 | Nivel 4 ("other" implícito) | La clase `other` entrenada del modelo viejo |
 
@@ -216,17 +216,13 @@ Las clases `Rule05`/`Rule06`/`RuleGreeting` siguen existiendo en `orchestrator/r
 
 ### 3.3 Followup: pospuesto (fase 2)
 
-El modelo setfit ya no tiene cabeza `context` y la resolución followup (`standalone_rules.py`/`followup_rules.py`) fue eliminada. En esta fase **todo turno se clasifica `standalone`**; lo único que persiste del multi-turno es el **backfill de entidades** (ver §3.4). Cuando se retome, la señal de followup volverá como cabeza del modelo o heurística sobre los scores (nivel 4 + turno previo in-scope).
+El modelo setfit ya no tiene cabeza `context` y la resolución followup (`standalone_rules.py`/`followup_rules.py`) fue eliminada. En esta fase **todo turno se procesa standalone**; el backfill de entidades entre turnos también fue eliminado (junto con el checkpoint `agent_state` y `session.py`). Cuando se retome, la señal de followup volverá como cabeza del modelo o heurística sobre los scores, y habrá que reintroducir la persistencia de entidades.
 
-### 3.4 Construcción de entidades y envelope
+### 3.4 Salida del nodo
 
-Al final, el nodo:
+Al final, el nodo publica en el state **una sola clave**: `route_decision`. La telemetría (scores, razón y decisión) sale por el log `[ROUTER_NODE] PIBOT_TREE_ROUTE`, fuera del estado. El override "primer dato" (`req_form=earliest` + indicador pib/imacec) lee las entidades **canónicas** de `series.entities.normalized` (`_canonical_indicator`) — el router no publica entidades propias.
 
-- escribe `intent = {macro_cls (derivado de τ_macro), intent_cls (tabla §3.1), context_cls='standalone', context_mode:=decision}` — mantiene el contrato que consume la memoria (el intent store fue eliminado, ver §4);
-- fusiona en `entities[0]` la entidad del turno previo (`extract_latest_entity_from_history`: indicator, activity, seasonality, region, investment, price, frequency, period) **sin sobreescribir**, y encima aplica los **spans NER crudos** (`entities.raw`) del turno actual **con sobreescritura** — la pregunta vigente manda sobre lo heredado. Que `entities[0]` lleve spans crudos y no canónicos es **por contrato** con `session.py`/`suggestions.py`, que heredan entre turnos (`router.py:238-241`), no por falta de normalización: los valores canónicos ya existen en `series.entities.normalized` desde `classify`, y el propio router los lee para el override "primer dato" (`_canonical_indicator`, `router.py:207-219`);
-- publica en el state: `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores` y el envelope `intent` (el nodo RAG lee `calendar_intent`; el nodo fallback lee `fallback_case`).
-
-La arista condicional del grafo (`_route_from_router`, `agent_graph.py`) solo valida la decisión contra el conjunto `{data, rag, fallback, out_of_scope}`; cualquier valor desconocido cae a `fallback`.
+La arista condicional del grafo (`_route_from_router`, `agent_graph.py`) valida la decisión contra el conjunto `{data, rag, calendar, chitchat, econ_out_of_scope, ambiguous}`; cualquier valor desconocido cae a `ambiguous`.
 
 ---
 

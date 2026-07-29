@@ -38,8 +38,8 @@ def main() -> None:
         session_id = f"test-session-{stream_mode}"
         state = {
             "question": "que es el pib?",
-            "history": [{"role": "assistant", "content": "Hola"}],
-            "context": {"session_id": session_id},
+            "conversation_history": [{"role": "assistant", "content": "Hola"}],
+            "session_id": session_id,
         }
         cfg = {"configurable": {"thread_id": session_id, "checkpoint_ns": "memory"}}
         print(f"--- stream_mode={stream_mode} ---")
@@ -48,8 +48,8 @@ def main() -> None:
     else:
         state = {
             "question": "que es el pib?",
-            "history": [{"role": "assistant", "content": "Hola"}],
-            "context": {"session_id": "invoke-test"},
+            "conversation_history": [{"role": "assistant", "content": "Hola"}],
+            "session_id": "invoke-test",
         }
         cfg = {"configurable": {"thread_id": "invoke-test", "checkpoint_ns": "memory"}}
         result = graph.invoke(state, config=cfg)

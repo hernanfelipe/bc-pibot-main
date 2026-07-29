@@ -2,8 +2,7 @@
 
 Ejecuta el grafo compilado (ingest → classify → router → terminal → memory)
 con un clasificador stub que devuelve router_scores por pregunta, y verifica:
-  - ruta correcta por cada rama del árbol,
-  - routing_reason y fallback_case presentes,
+  - ruta correcta por cada rama del árbol (route_decision, 6 valores),
   - el nodo fallback unificado responde según el caso (saludo / guardrail
     econ fuera de alcance / clarificación) y su generación NUNCA ve la
     conversación previa (invocación directa: solo prompt del caso + pregunta),
@@ -180,20 +179,27 @@ graph = ag.build_graph()
 # Casos canónicos
 # ---------------------------------------------------------------------------
 
+# La decisión del árbol se materializa COMPLETA en route_decision: seis rutas
+# sobre tres nodos (calendar→rag; chitchat/econ_out_of_scope/ambiguous→fallback).
 EXPECTED = {
-    "hola": ("fallback", "¡Hola!"),
-    "cuál es el ipc de marzo": ("out_of_scope", "Esta IA responde solamente"),
+    "hola": ("chitchat", "¡Hola!"),
+    "cuál es el ipc de marzo": ("econ_out_of_scope", "Esta IA responde solamente"),
     "cuánto creció el pib en 2024": ("data", "[DATA-STUB]"),
     "cómo se calcula el imacec": ("rag", "se calcula"),
-    "cuándo se publica el próximo imacec": ("rag", "01-06-2026"),
-    "dame más detalles": ("fallback", "metodología"),
+    "cuándo se publica el próximo imacec": ("calendar", "01-06-2026"),
+    "dame más detalles": ("ambiguous", "metodología"),
 }
+
+
+def run(question, session_id):
+    """Corre el turno completo y devuelve el estado final."""
+    return graph.invoke({"question": question, "session_id": session_id})
+
 
 failures = []
 for question, (expected_route, expected_snippet) in EXPECTED.items():
-    result = graph.invoke({"question": question, "session_id": f"e2e-{abs(hash(question)) % 1000}"})
+    result = run(question, f"e2e-{abs(hash(question)) % 1000}")
     route = result.get("route_decision")
-    reason = result.get("routing_reason")
     output = result.get("output", "")
     status = "OK " if route == expected_route else "FAIL"
     if route != expected_route:
@@ -201,9 +207,9 @@ for question, (expected_route, expected_snippet) in EXPECTED.items():
     if expected_snippet and expected_snippet not in output:
         failures.append(f"{question!r}: falta {expected_snippet!r} en output: {output[:120]!r}")
         status = "FAIL"
-    if not reason:
-        failures.append(f"{question!r}: routing_reason vacío")
-    print(f"[{status}] {question!r:45s} -> {route:<12s} | reason={reason} | out={output[:80]!r}")
+    # El estado solo lleva lo que algún nodo consume: la razón del ruteo (y los
+    # scores) quedan en la línea [ROUTER_NODE] PIBOT_TREE_ROUTE del log.
+    print(f"[{status}] {question!r:45s} -> {route:<18s} | out={output[:80]!r}")
 
 # --- Garantías del fallback unificado: sin memoria en la generación ---------
 # Estructural: cada invocación al chat lleva exactamente 2 mensajes
@@ -217,12 +223,12 @@ for msgs in fallback_llm._chat.calls:
 print(f"\n[CHECK] fallback invocado {len(fallback_llm._chat.calls)} veces, siempre 2 mensajes (caso+pregunta), sin memoria: {not memory_leak}")
 
 # --- Garantía caso econ_out_of_scope: guardrail fijo primero ----------------
-oos_result = graph.invoke({"question": "cuál es el ipc de marzo", "session_id": "e2e-oos2"})
+oos_result = run("cuál es el ipc de marzo", "e2e-oos2")
 if not oos_result.get("output", "").startswith(OUT_OF_SCOPE_GUARDRAIL):
     failures.append(f"caso econ_out_of_scope sin guardrail: {oos_result.get('output', '')[:100]!r}")
 print(f"[CHECK] caso econ_out_of_scope emite guardrail fijo: {oos_result.get('output', '').startswith(OUT_OF_SCOPE_GUARDRAIL)}")
-if oos_result.get("fallback_case") != "econ_out_of_scope":
-    failures.append(f"fallback_case inesperado: {oos_result.get('fallback_case')!r}")
+if oos_result.get("route_decision") != "econ_out_of_scope":
+    failures.append(f"route_decision inesperada: {oos_result.get('route_decision')!r}")
 
 # --- Garantía rag: recibió historia (a diferencia del fallback) -------------
 rag_got_history = any(c["history"] for c in rag_llm.calls)

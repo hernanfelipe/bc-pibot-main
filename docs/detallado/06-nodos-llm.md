@@ -27,7 +27,7 @@ Ambos prompts viven en `build_system_message` (`orchestrator/llm/system_prompt.p
 `_build_messages` (`llm_adapter.py`) arma la lista de mensajes por invocación:
 
 1. System prompt del modo + resumen del intent detectado (parámetros explícitos `intent_label` y `entities`, derivados del estado por el nodo rag).
-2. **Calendario** (§4) si el parámetro `calendar_intent` es True (cabeza `calendario` del router de árbol — ya no regex).
+2. **Calendario** (§4) si el parámetro `calendar_intent` es True — el nodo rag lo deriva de `route_decision == "calendar"` (cabeza `calendario` del router de árbol; ya no regex, y ya no es un campo del estado).
 3. **Contexto RAG** (§2) si hay retriever.
 4. Historial reciente (últimas 8 vueltas) incrustado en el system + replicado como mensajes `Human/AI` — **solo en modo rag**: en modo `fallback` la historia se ignora aunque venga (cinturón de seguridad; el nodo además invoca con `history=[]`).
 5. La pregunta del usuario.
@@ -90,7 +90,7 @@ Envuelve `_run_llm` (streaming chunk a chunk hacia el writer) y aplica post-proc
 1. `_fix_calendar_url` — reemplaza la URL antigua alucinada del calendario y convierte URLs crudas en link markdown canónico.
 2. `_strip_calendar_from_body` — elimina del cuerpo cualquier oración/viñeta con link al calendario (la referencia va solo en el footer).
 3. `_dedup_calendar_refs` — si aun así quedó en cuerpo y footer, la quita del footer.
-4. **Footer metodológico** (`_build_methodology_footer`, `orchestrator/graph/nodes/rag.py`): "Para mayor información, puedes consultar los documentos disponibles en la web oficial del Banco Central de Chile:" + hasta **2** fuentes `- [docname](link)` desde `adapter.get_last_rag_sources()`. Si el router marcó `calendar_intent`, la referencia canónica al calendario se fuerza como primera fuente. No se agrega si la respuesta fue un error de generación ni si ya existe un footer equivalente.
+4. **Footer metodológico** (`_build_methodology_footer`, `orchestrator/graph/nodes/rag.py`): "Para mayor información, puedes consultar los documentos disponibles en la web oficial del Banco Central de Chile:" + hasta **2** fuentes `- [docname](link)` desde `adapter.get_last_rag_sources()`. Si la ruta fue `calendar`, la referencia canónica al calendario se fuerza como primera fuente. No se agrega si la respuesta fue un error de generación ni si ya existe un footer equivalente.
 
 ## 4. Calendario de publicaciones
 
@@ -100,7 +100,7 @@ Nota de mantenimiento: las entradas del calendario están **hardcodeadas para 20
 
 ## 5. Nodo `fallback` unificado — 3 casos (`orchestrator/graph/nodes/fallback.py`)
 
-Atiende **todos** los casos fuera de flujo del árbol; el comportamiento y el prompt los selecciona `state["fallback_case"]` (lo escribe el router, [02 §3.1](02-clasificacion-y-ruteo.md#31-la-tabla-del-árbol)):
+Atiende **todas** las rutas fuera de flujo del árbol; el comportamiento y el prompt los selecciona `state["route_decision"]` (lo escribe el router, [02 §3.1](02-clasificacion-y-ruteo.md#31-la-tabla-del-árbol)):
 
 | Caso | Trigger | Respuesta |
 |---|---|---|
@@ -122,7 +122,7 @@ Garantías compartidas por los tres casos:
 2. **Sanitización defensiva** (`_sanitize_scope_suggestion`): elimina ecos del guardrail, colapsa saltos de línea, **rechaza** la respuesta si menciona tokens prohibidos (`_OUT_OF_SCOPE_BLOCKLIST_RE`: dólar, euro, tipo de cambio, TPM, IPC, inflación, UF, bitcoin, autoridades…), si no menciona PIB/IMACEC, o si parece markdown; trunca a 320 caracteres. Se buferea la respuesta completa antes de emitir (ningún chunk sin sanear llega al stream).
 3. **Respaldo determinístico por caso**: `FALLBACK_SAFE_TEXT` (chitchat), `OUT_OF_SCOPE_FALLBACK_SUGGESTION` (econ) o `AMBIGUOUS_SAFE_TEXT` (ambiguo) si el LLM falla o la salida no sobrevive el saneo.
 
-Los prompts por caso viven en `orchestrator/llm/system_prompt.py` (`build_fallback_message(case)`). Diseño intencional: el mensaje de bloqueo del caso económico **nunca** depende del LLM (siempre sale), y toda parte generada pasa por la lista de bloqueo — doble barrera contra fuga de temas. Las decisiones `fallback` y `out_of_scope` del router convergen en este nodo vía el mapa de aristas (los strings se conservan para logs/memoria).
+Los prompts por caso viven en `orchestrator/llm/system_prompt.py` (`build_fallback_message(case)`; sus claves son exactamente los tres nombres de ruta). Diseño intencional: el mensaje de bloqueo del caso económico **nunca** depende del LLM (siempre sale), y toda parte generada pasa por la lista de bloqueo — doble barrera contra fuga de temas. Las tres rutas convergen en este nodo vía el mapa de aristas condicionales.
 
 ## 6. Piezas legacy en esta capa
 

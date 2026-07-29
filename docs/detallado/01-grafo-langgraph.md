@@ -25,119 +25,79 @@ flowchart LR
     IN --> CL[classify]
     CL --> RT{"router (árbol)"}
     RT -->|"data"| DT[data]
-    RT -->|"rag"| RG[rag]
-    RT -->|"fallback / out_of_scope"| FB["fallback (3 casos)"]
+    RT -->|"rag · calendar"| RG[rag]
+    RT -->|"chitchat · econ_out_of_scope · ambiguous"| FB["fallback (3 rutas)"]
     DT --> MM[memory]
     RG --> MM
     FB --> MM
     MM --> END((END))
 ```
 
-Los tres primeros nodos (`ingest`, `classify`, `router`) son **deterministas y sin LLM**: preparan contexto, clasifican la pregunta y deciden la ruta. El nodo `router` contiene el **árbol de decisión** sobre los scores de las 5 cabezas del clasificador setfit (macro → scope → tipo; detalle completo en [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md#3-nodo-router-el-árbol-de-decisión)). Los tres nodos terminales (`data`, `rag`, `fallback`) **generan la respuesta**; el `fallback` es un nodo unificado que atiende los tres casos fuera de flujo (`chitchat`, `econ_out_of_scope`, `ambiguous`) según `state["fallback_case"]`. El nodo `memory` cierra el turno persistiendo todo.
+Los tres primeros nodos (`ingest`, `classify`, `router`) son **deterministas y sin LLM**: preparan contexto, clasifican la pregunta y deciden la ruta. El nodo `router` contiene el **árbol de decisión** sobre los scores de las 5 cabezas del clasificador setfit (macro → scope → tipo; detalle completo en [02 · Clasificación y ruteo](02-clasificacion-y-ruteo.md#3-nodo-router-el-árbol-de-decisión)). Los tres nodos terminales (`data`, `rag`, `fallback`) **generan la respuesta**; el `fallback` es un nodo unificado que atiende las tres rutas fuera de flujo (`chitchat`, `econ_out_of_scope`, `ambiguous`) leyendo `state["route_decision"]`. El nodo `memory` cierra el turno persistiendo todo.
 
 La arista condicional se resuelve con `_route_from_router` (`agent_graph.py`):
 
 ```python
 def _route_from_router(state: AgentState) -> str:
-    decision = str(state.get("route_decision") or "fallback").strip().lower()
-    if decision not in {"data", "rag", "fallback", "out_of_scope"}:
-        return "fallback"
-    return decision
+    decision = str(state.get("route_decision") or "ambiguous").strip().lower()
+    return decision if decision in _ROUTE_MAP else "ambiguous"
+    # _ROUTE_MAP: data→data | rag,calendar→rag |
+    #             chitchat,econ_out_of_scope,ambiguous→fallback
 ```
 
-> **Comportamiento real a tener presente:** las decisiones `fallback` y
-> `out_of_scope` conservan sus strings (logs/memoria) pero **convergen en el
-> mismo nodo fallback unificado**, que diferencia el comportamiento por
-> `state["fallback_case"]`: saluda (`chitchat`), bloquea con guardrail fijo
-> (`econ_out_of_scope`) o pide clarificación (`ambiguous`) — siempre **sin usar
-> memoria conversacional** y con la salida sanitizada (ver
+> **Comportamiento real a tener presente:** son **seis decisiones sobre tres
+> nodos**. `rag` y `calendar` convergen en el nodo rag (que deriva la inyección
+> del calendario de la propia decisión); `chitchat`, `econ_out_of_scope` y
+> `ambiguous` convergen en el nodo fallback unificado, que las usa para elegir
+> su prompt: saluda, bloquea con guardrail fijo o pide clarificación — siempre
+> **sin usar memoria conversacional** y con la salida sanitizada (ver
 > [06 · Nodos LLM](06-nodos-llm.md)). El árbol vive como lógica dentro del nodo
 > `router` (función pura `resolve_tree_route`), no como topología del grafo:
 > los 5 scores llegan juntos de una sola llamada al clasificador, así que
 > niveles intermedios como nodos solo agregarían saltos y checkpoints sin
-> información nueva. La decisión de cada nivel queda auditable en
-> `routing_reason` + `fallback_case`.
+> información nueva. La decisión de cada nivel queda auditable en el
+> `routing_reason` del log `[ROUTER_NODE] PIBOT_TREE_ROUTE`.
 
 ---
 
 ## 2. `AgentState`: el estado compartido
 
-`AgentState` es un `TypedDict` con `total=False` (`orchestrator/graph/state.py:41-65`): todos los campos son opcionales y cada nodo retorna solo el sub-diccionario de campos que modifica (patrón estándar de LangGraph, que hace *merge* del retorno sobre el estado).
+`AgentState` es un `TypedDict` con `total=False` (`orchestrator/graph/state.py`): todos los campos son opcionales y cada nodo retorna solo el sub-diccionario de campos que modifica (patrón estándar de LangGraph, que hace *merge* del retorno sobre el estado).
 
 ```mermaid
 classDiagram
     class AgentState {
         question: str
-        history: AgentState previo (checkpoint)
-        conversation_history: List~Dict~
-        context: Dict
         session_id: str
-        user_turn_id: int
+        conversation_history: List~Dict~
         classification: ClassificationResult
-        intent: IntentEnvelope
-        entities: List~EntityPayload~
         route_decision: str
-        router_scores: Dict~str,float~
-        routing_reason: str
-        calendar_intent: bool
-        fallback_case: str
         output: str
-        stream_chunks: List~str~ (canal Topic)
-        parsed_point: str
-        parsed_range: Tuple
-        series: str
-        data_classification: Dict
     }
-    class IntentEnvelope {
-        macro_cls
-        intent_cls
-        context_cls
-        intent (legacy)
-        context_mode (legacy)
-    }
-    class EntityPayload {
-        indicator / indicador
-        activity + activity_cls
-        seasonality
-        region + region_cls
-        period
-        metric_type_cls / calc_mode_cls
-        req_form_cls / frequency_cls
-        timeseries: Dict~str,float~
-    }
-    AgentState --> IntentEnvelope : intent
-    AgentState --> EntityPayload : entities[0..n]
+    note for AgentState "route_decision ∈ {data, rag, calendar,\nchitchat, econ_out_of_scope, ambiguous}"
 ```
 
 Campos clave y quién los escribe:
 
 | Campo | Escrito por | Contenido |
 |---|---|---|
-| `question`, `session_id`, `context`, `conversation_history` | `ingest` | Pregunta saneada, id de sesión (o `graph-<uuid>` si no vino), ventana de historial desde memoria |
-| `history` | `ingest` | **Snapshot del `AgentState` del turno anterior** cargado desde el checkpoint (ver §5) |
-| `user_turn_id` | `ingest` | Id del turno insertado en `session_turns` (Postgres) |
-| `classification` | `classify` | `ClassificationResult` tipado (incluye `router_scores` del setfit) — única fuente de verdad de las señales del modelo |
-| `route_decision`, `routing_reason`, `calendar_intent`, `fallback_case`, `router_scores`, `intent`, `entities` | `router` | Decisión del árbol + razón auditable + flag de calendario + caso del fallback + sobre de intents + entidades enriquecidas |
+| `question`, `session_id`, `conversation_history` | `ingest` | Pregunta saneada, id de sesión (o `graph-<uuid>` si no vino), ventana de historial desde memoria |
+| `classification` | `classify` | `ClassificationResult` tipado (incluye los scores de ruteo del setfit) — única fuente de verdad de las señales del modelo. Las degradaciones son observables en el propio objeto: `None` si cayó la intent-api, `series.entities.normalized` vacío si fallaron las reglas; el detalle (`ok`/`api_error`/`normalize_error`) va al log `[CLASSIFY_NODE]` |
+| `route_decision` | `router` | **Única clave que publica**: la decisión completa del árbol, seis valores sobre tres nodos. El nodo fallback elige su prompt con ella, rag deriva la inyección del calendario (`== "calendar"`) y el label de intención sale de `intent_label_for_route` |
 | `output` | nodo terminal y luego `memory` | Texto final (memory le agrega el bloque `##FOLLOWUP_*`) |
-| `parsed_point`, `parsed_range`, `series`, `data_classification` | `data` | Trazabilidad de la consulta de datos (período puntual/rango, serie objetivo, entidades post-reglas) |
-| `stream_chunks` | nodos terminales (vía writer) | Canal de streaming (ver §3) |
 
-`intent` (el *envelope* con la taxonomía nueva `macro_cls/intent_cls/context_cls` + campos legacy) es el contrato compacto del grafo que produce el router. El antiguo dict "ancho" `intent_info` fue eliminado: los prompts consumen señales explícitas (`intent_label`, `entities`, `calendar_intent`) que el nodo rag deriva del estado, y el payload del clasificador vive solo en `classification`.
+No hay envelope de intents, entidades ni trazabilidad en el estado: las entidades viven solo en `classification.series.entities` (raw + normalized), los consumidores (rag, memory, suggestions) derivan lo que necesitan de `classification` + `route_decision`, y tanto el streaming como la observabilidad viajan por el canal `custom` (ver §3).
 
 ---
 
-## 3. Streaming: canal `Topic` + `StreamWriter`
+## 3. Streaming: el canal `custom`
 
-El campo `stream_chunks` se declara con un canal acumulativo de LangGraph (`state.py:55`):
-
-```python
-stream_chunks: Annotated[List[str], Topic(str, accumulate=True)]
-```
-
-Pero el mecanismo operativo de streaming **no** pasa por ese canal sino por el modo `custom` de LangGraph. Los nodos terminales emiten cada fragmento con `_emit_stream_chunk` (`state.py:68-84`):
+El streaming no pasa por el `AgentState`: viaja por el modo `custom` de LangGraph
+(`_emit_stream_chunk`, `state.py`), y es el **único** uso de ese canal — la
+observabilidad va por los logs de cada nodo (§3.1).
 
 ```python
-def _emit_stream_chunk(chunk_text, writer):
+def _emit_stream_chunk(chunk_text, writer=None):
     resolved_writer = writer
     if resolved_writer is None:
         runtime = get_runtime()                       # contexto LangGraph
@@ -177,7 +137,20 @@ sequenceDiagram
 
 El detalle del puente hilo/cola/SSE está en [08 · Backend, API y streaming](08-backend-api-streaming.md).
 
-`state.py` incluye además `_yield_openai_stream_chunks` (`state.py:128-158`), un normalizador defensivo que extrae texto de cualquier forma de stream OpenAI/LangChain (deltas, mensajes, strings) — se reexporta desde `agent_graph.py` para compatibilidad con herramientas de debug.
+`state.py` incluye además `_yield_openai_stream_chunks`, un normalizador defensivo que extrae texto de cualquier forma de stream OpenAI/LangChain (deltas, mensajes, strings) — se reexporta desde `agent_graph.py` para compatibilidad con herramientas de debug.
+
+### 3.1 Observabilidad: los logs de cada nodo
+
+No hay campo de estado ni evento dedicado para la trazabilidad. Cada nodo la escribe en su propio logger, que es la fuente autoritativa:
+
+| Log | Qué trae |
+|---|---|
+| `[CLASSIFY_NODE] status=…` | `ok` \| `api_error` \| `normalize_error` |
+| `[ROUTER_NODE] PIBOT_TREE_ROUTE` | decisión, razón (`scope=0.31<0.70`) y los 5 scores |
+| `[DATA_NODE] resolved entities (pre-rules) / (post-rules)` | `ResolvedEntities` antes y después del pipeline, con `applied_rules` |
+| `[DATA_NODE] search_output_payloads kwargs=… / cuadro=… / target_series=…` | filtros de búsqueda, cuadro elegido y serie objetivo |
+
+Las herramientas de QA los consumen de dos formas: `qa/qa.py` engancha el logger `orchestrator` a su propio archivo (`qa_trace.log`), y `qa/run_detail.py` —que necesita los datos estructurados para su reporte— instrumenta `stream_data_response` directamente, de donde saca las entidades post-reglas, la serie objetivo y `_url_debug`.
 
 ---
 
@@ -192,7 +165,7 @@ Cada nodo se crea con una **factory** `make_*_node(...)` que recibe sus dependen
 | `make_router_node()` (`router.py`) | — (árbol de decisión puro; umbrales por env `ROUTER_TAU_*`) |
 | `make_data_node(memory_adapter)` (`data.py`) | Memoria (reservado) |
 | `make_rag_node(llm_adapter)` (`rag.py`) | `LLMAdapter` modo `rag` con retriever |
-| `make_fallback_node(llm_adapter)` (`fallback.py`) | `LLMAdapter` (usa solo su `_chat`) — nodo unificado de 3 casos, genera sin memoria y con salida sanitizada |
+| `make_fallback_node(llm_adapter)` (`fallback.py`) | `LLMAdapter` (usa solo su `_chat`) — nodo unificado de 3 rutas, genera sin memoria y con salida sanitizada |
 | `make_memory_node(memory_adapter)` (`memory.py`) | Memoria |
 
 `build_graph()` (`agent_graph.py:114-158`) hace el cableado completo: crea los nodos con los backends singleton, agrega aristas fijas y la condicional, y compila con checkpointer:
@@ -208,15 +181,14 @@ El módulo también expone wrappers a nivel de módulo (`ingest_node`, `classify
 
 ---
 
-## 5. Estado entre turnos: `session.py`
+## 5. Estado entre turnos
 
-Además del checkpointer nativo de LangGraph, PIBot guarda un **snapshot explícito del `AgentState`** al final de cada turno y lo recarga al inicio del siguiente:
+El checkpoint explícito `agent_state` y el backfill de entidades entre turnos fueron **eliminados** (`session.py` ya no existe): todo turno se procesa standalone. Lo que persiste por sesión vive fuera del estado del grafo:
 
-- `persist_agent_state(memory_adapter, session_id, state)` (`session.py:81-92`): el nodo `memory` guarda `{"agent_state": snapshot}` vía `memory_adapter.save_checkpoint(...)`. El snapshot (`_snapshot_agent_state`, `session.py:57-78`) copia en profundidad pregunta, clasificación, intents, entidades, historial, `output` y un timestamp `recorded_at`.
-- `load_previous_agent_state(memory_adapter, session_id)` (`session.py:40-54`): el nodo `ingest` lo recupera y lo deja en `state["history"]`, filtrando por una lista blanca de claves (`_coerce_agent_state`, `session.py:15-37`).
-- `extract_latest_entity_from_history(history)` (`session.py:95-106`): camina la cadena `history → history → ...` (máximo 5 niveles) y devuelve la primera entidad encontrada. Lo usa el nodo `router` para **heredar** indicador/actividad/estacionalidad/región/período del turno anterior cuando el turno actual no los trae (el NER del turno actual siempre pisa lo heredado).
+- La conversación en `session_turns` (`on_user_turn` en ingest / `on_assistant_turn` en memory) — es la ventana que rag recibe como `conversation_history`.
+- Los facts de clasificación en `session_facts` (`set_facts` en el nodo memory).
 
-Este snapshot es hoy el único sustrato multi-turno: el *follow-up* explícito (herencia de ruta) quedó pospuesto para una fase 2 (ver [02 §3.3](02-clasificacion-y-ruteo.md)); lo que persiste es este backfill de entidades.
+El *follow-up* (herencia de entidades/ruta entre turnos) quedó pospuesto para una fase 2 (ver [02 §3.3](02-clasificacion-y-ruteo.md)); retomarlo implicará reintroducir una persistencia de entidades.
 
 ---
 
