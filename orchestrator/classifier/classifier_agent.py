@@ -1,9 +1,11 @@
 """Clasificador modular basado en el flujo legacy de original orchestrator"""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -227,6 +229,119 @@ def _coerce_entities_payload(entities_payload: Any) -> Dict[str, List[str]]:
     return coerced
 
 
+def _normalize_for_classifier(question: str) -> str:
+    """Despoja acentos SOLO en el texto que ve el clasificador.
+
+    La pregunta original se conserva intacta para las reglas, el RAG y la
+    respuesta: aquí solo se toca el payload del modelo.
+
+    Por qué existe: el tokenizer WordPiece del JointBERT produce sub-tokens
+    distintos para ``cuál`` y ``cual``. Medido sobre las 128 preguntas de
+    ``qa/PAUTA_QA.xlsx``, **10 de las 60 acentuadas (16,7%) cambian alguna
+    cabecera** al quitar la tilde. Normalizando siempre, la invariancia pasa a
+    ser 100% POR CONSTRUCCIÓN: la misma pregunta produce la misma clasificación
+    esté acentuada o no.
+
+    Por qué viene APAGADA por defecto: normalizar también cambia el resultado
+    en el 23,3% de las preguntas acentuadas a nivel post-reglas, y **no está
+    verificado que el cambio sea a mejor**. Hay un argumento a favor —el corpus
+    de entrenamiento parece no acentuado (``qa/questions.txt``: 38 ``cual`` y 0
+    ``cuál``), así que la forma sin tilde está en distribución y la acentuada
+    no—, pero es un indicio, no una prueba. Actívala con
+    ``CLASSIFIER_NORMALIZE_INPUT=true`` y contrasta con
+    ``tools/score_classifier.py`` antes de dejarla puesta.
+    """
+    if os.getenv("CLASSIFIER_NORMALIZE_INPUT", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        return question
+    if not question:
+        return question
+    # Solo acentos: no se toca el caso ni la puntuación, para minimizar el delta
+    # respecto del texto con el que se entrenó el modelo.
+    normalized = unicodedata.normalize("NFKD", question)
+    normalized = "".join(c for c in normalized if not unicodedata.combining(c))
+    if normalized != question:
+        logger.debug("[CLASSIFIER] entrada normalizada: %r -> %r", question[:80], normalized[:80])
+    return normalized
+
+
+def _post_predict_with_retry(question: str) -> Any:
+    """Llama al servicio de clasificación; reintenta si falla o agota el timeout.
+
+    El servicio remoto a veces tarda más que el timeout en la primera llamada (arranque en frío):
+    sin reintento la consulta queda sin clasificar y se enruta a ``fallback``, que responde
+    "no tengo acceso a la serie" aunque el usuario pida algo tan simple como graficar el IMACEC.
+    ``PREDICT_RETRIES`` (default 1) son reintentos adicionales; 0 desactiva.
+    """
+    retries = max(0, int(os.getenv("PREDICT_RETRIES", "1")))
+    for attempt in range(retries + 1):
+        try:
+            return post_json(PREDICT_URL, {"text": question}, timeout=PREDICT_TIMEOUT_SECONDS)
+        except Exception as exc:
+            if attempt >= retries:
+                raise
+            logger.warning(
+                "[CLASSIFIER_API] intento %d/%d falló (%s: %s); reintentando",
+                attempt + 1, retries + 1, type(exc).__name__, exc,
+            )
+
+
+def _fetch_prediction(question: str) -> Any:
+    """Obtiene el dict de clasificación del backend configurado.
+
+    Es la ÚNICA costura entre el modelo y el resto del pipeline: todo lo que
+    viene después (parseo, normalización, reglas de negocio, selección de cuadro)
+    consume este dict, no el modelo. Por eso cambiar de clasificador no obliga a
+    tocar nada más.
+
+    ``CLASSIFIER_BACKEND``:
+      - ``jointbert`` (default) — servicio externo en PREDICT_URL. Sin cambios.
+      - ``llm``                 — clasificación con LLM (orchestrator/classifier/llm_classifier).
+      - ``shadow``              — JointBERT manda y el LLM corre en paralelo solo
+                                  para registrar el diff. Riesgo cero para el
+                                  usuario; sirve para acumular evidencia real
+                                  antes de decidir el cambio.
+    """
+    backend = os.getenv("CLASSIFIER_BACKEND", "jointbert").strip().lower()
+    question = _normalize_for_classifier(question)
+
+    if backend == "llm":
+        from orchestrator.classifier.hybrid import predict_with_llm
+        return predict_with_llm(question)
+
+    authoritative = _post_predict_with_retry(question)
+
+    if backend == "shadow":
+        try:
+            from orchestrator.classifier.hybrid import predict_with_llm
+            _log_shadow_diff(question, authoritative, predict_with_llm(question))
+        except Exception as exc:
+            logger.warning("[SHADOW] el clasificador LLM falló: %s: %s", type(exc).__name__, exc)
+
+    return authoritative
+
+
+def _log_shadow_diff(question: str, ref: Any, alt: Any) -> None:
+    """Registra, cabecera a cabecera, en qué difiere el LLM de JointBERT."""
+    def heads(payload: Any) -> Dict[str, Any]:
+        payload = payload if isinstance(payload, dict) else {}
+        routing = payload.get("routing") or {}
+        intents = ((payload.get("interpretation") or {}).get("intents")) or {}
+        out: Dict[str, Any] = {}
+        for name, src in (("macro", routing), ("intent", routing), ("context", routing)):
+            out[name] = _extract_label(src.get(name))
+        for name in ("calc_mode", "req_form", "activity", "region", "investment"):
+            out[name] = _extract_label(intents.get(name))
+        return out
+
+    a, b = heads(ref), heads(alt)
+    diffs = {k: (a.get(k), b.get(k)) for k in a if a.get(k) != b.get(k)}
+    logger.info(
+        "[SHADOW] question=%r diffs=%d %s",
+        question[:120], len(diffs),
+        json.dumps(diffs, ensure_ascii=False, default=str) if diffs else "(idénticos)",
+    )
+
+
 def _classify_with_jointbert(question: str) -> ClassificationResult:
     """
     Clasificación usando APIs remotas (o modelo local si está habilitado).
@@ -235,8 +350,16 @@ def _classify_with_jointbert(question: str) -> ClassificationResult:
     if _use_local_jointbert():
         logger.warning("USE_JOINTBERT_CLASSIFIER enabled but local classifier is unavailable; using API flow")
 
-    predict_payload = {"text": question}
-    predict_result = post_json(PREDICT_URL, predict_payload, timeout=PREDICT_TIMEOUT_SECONDS)
+    predict_result = _fetch_prediction(question)
+    return classification_from_prediction(question, predict_result)
+
+
+def classification_from_prediction(question: str, predict_result: Any) -> ClassificationResult:
+    """Convierte una respuesta con el shape de ``/predict`` en ``ClassificationResult``.
+
+    Separada de ``_classify_with_jointbert`` para reutilizarla con payloads armados en
+    código (clasificador híbrido: una clasificación por serie). Sin cambios de lógica.
+    """
     logger.debug("[PREDICT_API] response=%s", predict_result)
     predict_result_dict: Dict[str, Any] = predict_result if isinstance(predict_result, dict) else {}
     interpretation = predict_result_dict.get("interpretation")

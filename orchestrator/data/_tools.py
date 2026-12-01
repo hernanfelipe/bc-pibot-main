@@ -40,9 +40,12 @@ handle_tool_call siempre retorna un JSON string, nunca levanta excepciones.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +284,11 @@ TOOLS = [
                         "enum": ["desc", "asc"],
                         "description": "desc=mayor primero, asc=menor primero. Default: desc.",
                     },
+                    "nivel": {
+                        "type": "string",
+                        "enum": ["principal", "detalle", "todos"],
+                        "description": "Nivel de desglose: principal (actividades principales, default), detalle (subactividades) o todos.",
+                    },
                 },
                 "required": ["frequency", "period", "metric"],
             },
@@ -328,6 +336,151 @@ TOOLS = [
         },
     },
 ]
+
+
+# ---------------------------------------------------------------------------
+# Tools opcionales (patrón eStudio). Se agregan a TOOLS sólo con sus flags
+# (build_tools); con los flags apagados el LLM recibe exactamente TOOLS.
+# ---------------------------------------------------------------------------
+PLOT_SERIES_TOOL: Dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "plot_series",
+        "description": (
+            "Dibuja un gráfico en el panel lateral de la interfaz con series del cuadro actual o cargadas con buscar_serie. "
+            "Úsala cuando el usuario pida un gráfico, una comparación visual o la evolución de una o "
+            "varias series. No devuelve los datos: sólo confirma qué se graficó. Usa series_id exactos "
+            "de list_series. metric: 'value' (nivel, por defecto), 'yoy_pct' (variación anual) o "
+            "'pct' (variación respecto del período anterior, sólo si el usuario la pide: 'en el margen'). "
+            "Si no especifica, usa 'yoy_pct' para PIB/IMACEC, igual que las cifras del texto. Para comentar cifras usa get_series_data "
+            "o inspect_view."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "spec": {
+                    "type": "object",
+                    "properties": {
+                        "chart": {
+                            "type": "object",
+                            "properties": {
+                                "type": {"type": "string", "enum": ["line", "column", "area"]},
+                                "position": {"type": "string", "enum": ["overlay", "panels"]},
+                                "title": {"type": "string"},
+                                "subtitle": {"type": "string"},
+                            },
+                            "required": ["title"],
+                        },
+                        "frequency": {"type": "string", "enum": ["M", "T", "A"]},
+                        "metric": {"type": "string", "enum": ["value", "yoy_pct", "pct"]},
+                        "period_start": {"type": "string", "description": "Inicio (YYYY, YYYY-MM o YYYY-QN)."},
+                        "period_end": {"type": "string", "description": "Fin (YYYY, YYYY-MM o YYYY-QN)."},
+                        "series": {
+                            "type": "array",
+                            "maxItems": 16,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "series_id": {"type": "string"},
+                                    "name": {"type": "string"},
+                                    "type": {"type": "string", "enum": ["line", "column", "area"]},
+                                    "axis": {"type": "integer", "enum": [0, 1]},
+                                },
+                                "required": ["series_id"],
+                            },
+                        },
+                    },
+                    "required": ["chart", "frequency", "series"],
+                }
+            },
+            "required": ["spec"],
+        },
+    },
+}
+
+INSPECT_VIEW_TOOL: Dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "inspect_view",
+        "description": (
+            "Estadísticas deterministas de una o varias series del cuadro actual en un rango: último y "
+            "penúltimo registro (con variaciones ya formateadas), promedio, mínimo y máximo del nivel, "
+            "número de observaciones y primer/último período. Úsala antes de redactar comparaciones "
+            "(último vs anterior, promedios, máximos o mínimos) para no calcular cifras por tu cuenta."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "series_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+                "frequency": {"type": "string", "enum": ["M", "T", "A"]},
+                "period_start": {"type": "string", "description": "Inicio opcional (YYYY, YYYY-MM o YYYY-QN)."},
+                "period_end": {"type": "string", "description": "Fin opcional (YYYY, YYYY-MM o YYYY-QN)."},
+            },
+            "required": ["series_ids", "frequency"],
+        },
+    },
+}
+
+INSPECT_VIEW_INSTRUCTION = (
+    "Antes de redactar cifras comparativas (último vs anterior, promedios, máximos o mínimos de un "
+    "rango), llama `inspect_view` con las series involucradas. Toda cifra del texto debe provenir de "
+    "`inspect_view` o de `get_series_data`; no hagas cálculos propios."
+)
+
+PLOT_SERIES_INSTRUCTION = (
+    "Si el usuario pide un gráfico, una comparación visual o la evolución de series, llama "
+    "`plot_series` con series del cuadro actual (series_id exactos de list_series) y luego responde "
+    "en texto breve con las cifras clave obtenidas con get_series_data o inspect_view. Un gráfico "
+    "muestra evolución: si el usuario no indica período, usa al menos los últimos 5 años (o el mismo "
+    "rango del gráfico anterior); un solo período sólo en columnas para comparar series entre sí (p. ej. las 16 "
+    "regiones en un trimestre, hasta 16 series). No describas el gráfico punto por "
+    "punto ni digas que no puedes graficar. La métrica del gráfico debe coincidir con las cifras del texto: "
+    "yoy_pct (variación anual) salvo que el usuario pida 'en el margen' o respecto del período anterior (pct)."
+)
+
+_PLOT_METRICS = {"value", "yoy_pct", "pct"}
+
+# Pedido explícito de variación respecto del período inmediatamente anterior ("en el margen").
+_MARGIN_CUE_RE = re.compile(
+    r"en\s+el\s+margen|respecto\s+(?:al?|del?)\s+(?:trimestre|mes|per[ií]odo)\s+anterior"
+    r"|(?:trimestre|mes|per[ií]odo)\s+(?:inmediatamente\s+)?anterior|variaci[oó]n\s+(?:mensual|trimestral)"
+    r"|trimestre\s+a\s+trimestre|mes\s+a\s+mes",
+    re.IGNORECASE,
+)
+
+
+def reconcile_chart_metric(metric: str, question: str, calc_mode: str = "", prev_metric: str = "") -> str:
+    """Alinea la métrica del gráfico con la convención del texto de la respuesta.
+
+    El texto reporta ``yoy_pct`` (variación anual) salvo que el usuario pida "en el margen" (``pct``),
+    pero la métrica del gráfico la elige el LLM y a veces toma ``pct``: el gráfico mostraba -3,8 %
+    (trimestre contra trimestre) mientras el texto decía -1,1 % (anual) para el mismo período.
+    Sólo se corrige la pareja yoy_pct/pct; ``value`` (nivel) se respeta. Si el gráfico anterior de
+    la sesión ya usaba esa métrica (seguimientos como "ahora en columnas") también se respeta.
+    """
+    m = str(metric or "").strip().lower()
+    prev = str(prev_metric or "").strip().lower()
+    if m not in ("yoy_pct", "pct") or m == prev:
+        return m if m in _PLOT_METRICS else metric
+    margin_cue = bool(_MARGIN_CUE_RE.search(question or ""))
+    # Seguimiento sobre un gráfico activo ("vuelve a trimestral"): se conserva su métrica salvo pedido explícito.
+    if prev in ("yoy_pct", "pct") and not margin_cue and prev != "pct":
+        return prev
+    wants_margin = margin_cue or str(calc_mode or "").strip().lower() == "prev_period"
+    return "pct" if wants_margin else "yoy_pct"
+
+
+def build_tools() -> List[Dict[str, Any]]:
+    """TOOLS + tools opcionales según flags (leídos en tiempo de llamada)."""
+    import config
+
+    tools = list(TOOLS)
+    if getattr(config, "CHART_TOOLS_ENABLED", False):
+        tools.append(PLOT_SERIES_TOOL)
+        tools.append(BUSCAR_SERIE_TOOL)
+    if getattr(config, "INSPECT_VIEW_ENABLED", False):
+        tools.append(INSPECT_VIEW_TOOL)
+    return tools
 
 
 # ---------------------------------------------------------------------------
@@ -597,6 +750,9 @@ def _canonicalize_period_token(freq: str, raw_period: Any) -> str:
 def _handle_list_series(_args: dict, payload: dict) -> str:
     """Devuelve el catálogo completo de series con IDs, títulos y clasificación."""
     series_list = payload.get("series", [])
+    levels = _cached_levels(payload)
+    if "agregado" not in levels.values():
+        levels = {}
     result = [
         {
             "series_id": s["series_id"],
@@ -605,10 +761,17 @@ def _handle_list_series(_args: dict, payload: dict) -> str:
             "classification": s.get("classification_series", {}),
             "series_freq": s.get("series_freq"),
             "available_frequencies": _ordered_available_frequencies(s),
+            # Total / agregado / principal (cuadros sin subactividades en el código, p. ej. IMACEC contribución):
+            # los agregados se solapan con las actividades y no se listan junto a ellas.
+            **({"nivel": levels[s["series_id"]]} if s["series_id"] in levels else {}),
         }
         for s in series_list
     ]
     return json.dumps(result, ensure_ascii=False)
+
+
+def _cached_levels(payload: dict) -> Dict[str, str]:
+    return series_levels(payload.get("series", []) or [])
 
 
 def _handle_get_metadata(_args: dict, payload: dict) -> str:
@@ -657,6 +820,9 @@ def _handle_get_series_data(args: dict, payload: dict) -> str:
 
     freq_code = str(args.get("frequency") or "").upper()
     block = series["data"].get(freq_code)
+    if not block and ensure_frequency(payload, series["series_id"], freq_code):
+        series = _find_series(payload.get("series", []), series["series_id"]) or series
+        block = series["data"].get(freq_code)
     if not block:
         avail = _ordered_available_frequencies(series)
         return json.dumps(
@@ -842,6 +1008,97 @@ def _handle_search_periods(args: dict, payload: dict) -> str:
     return json.dumps({"error": f"mode='{mode}' desconocido. Usar: filter, top_n"}, ensure_ascii=False)
 
 
+def series_levels(series_list: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Nivel de desglose desde el código de la serie: total / principal / detalle (sin regex sobre texto).
+
+    En los cuadros por actividad el código trae grupo y subgrupo (``…EP18.03.Z…`` = Minería,
+    ``…EP18.03.05…`` = Minería del cobre). Un grupo con entrada ``Z`` es principal y sus otros miembros son
+    detalle; un grupo sin ``Z`` (p. ej. Transporte ``08.19``) es principal. Si el patrón no aplica, {}.
+    """
+    # Payload con series de varios cuadros (gráfico activo + cuadro del turno): cada cuadro por separado.
+    by_cuadro: Dict[str, List[Dict[str, Any]]] = {}
+    for s in series_list:
+        by_cuadro.setdefault(str(s.get("_cuadro_file") or s.get("cuadro_name") or ""), []).append(s)
+    if len(by_cuadro) > 1:
+        merged: Dict[str, str] = {}
+        for group in by_cuadro.values():
+            merged.update(series_levels(group))
+        return merged
+    parsed: Dict[str, Tuple[str, str]] = {}
+    for s in series_list:
+        parts = str(s.get("series_id") or "").split(".")
+        if len(parts) >= 9:
+            parsed[str(s.get("series_id"))] = (parts[6], parts[7])
+    if not series_list or len(parsed) < 0.8 * len(series_list):
+        return {}
+    groups_with_z = {g for g, sub in parsed.values() if sub == "Z" and g != "Z"}
+    out: Dict[str, str] = {}
+    for sid, (g, sub) in parsed.items():
+        if g == "Z":
+            out[sid] = "total"
+        elif g in groups_with_z:
+            out[sid] = "principal" if sub == "Z" else "detalle"
+        else:
+            out[sid] = "principal"
+    # Sólo tiene sentido si hay al menos un grupo con detalle.
+    if "detalle" in out.values():
+        return out
+    return _levels_from_data(series_list, out)
+
+
+_AGG_TOL = 0.051          # redondeo de los valores publicados (1 decimal en contribuciones)
+_AGG_PERIODS = 12
+_AGG_MAX_SERIES = 14      # 2^13 combinaciones como máximo
+
+
+def _recent_values(series: Dict[str, Any]) -> Dict[str, float]:
+    data = series.get("data") or {}
+    for block in data.values() if isinstance(data, dict) else []:
+        recs = (block or {}).get("records") or []
+        vals = {r["period"]: float(r["value"]) for r in recs
+                if isinstance(r, dict) and r.get("period") and isinstance(r.get("value"), (int, float))}
+        if vals:
+            keep = sorted(vals)[-_AGG_PERIODS:]
+            return {p: vals[p] for p in keep}
+    return {}
+
+
+def _levels_from_data(series_list: List[Dict[str, Any]], code_levels: Dict[str, str]) -> Dict[str, str]:
+    """Cuadros cuyo código no trae subgrupos (IMACEC contribución: ``…PB.Z…``, ``…N03.Z…``): una serie es
+    **agregado** si en los últimos períodos vale la suma de 2+ series no totales (Producción de bienes =
+    Minería + Industria + Resto de bienes; No minero = total − Minería). Sin agregados → {} (sin cambio)."""
+    from itertools import combinations
+
+    totals = {sid for sid, lv in code_levels.items() if lv == "total"}
+    vals = {str(s.get("series_id")): _recent_values(s) for s in series_list}
+    cands = [sid for sid in vals if sid not in totals and len(vals[sid]) >= 3]
+    if not totals or len(cands) < 3 or len(cands) > _AGG_MAX_SERIES:
+        return {}
+    periods = sorted(set.intersection(*(set(vals[c]) for c in cands)))
+    if len(periods) < 3:
+        return {}
+
+    def is_sum(target: str) -> bool:
+        others = [c for c in cands if c != target]
+        for k in range(2, len(others) + 1):
+            for combo in combinations(others, k):
+                if all(abs(sum(vals[c][p] for c in combo) - vals[target][p]) <= _AGG_TOL * min(k, 3) for p in periods):
+                    # Una serie toda en cero suma cualquier cosa: se exige variación real.
+                    if any(abs(vals[target][p]) > _AGG_TOL for p in periods):
+                        return True
+        return False
+
+    aggregates = {c for c in cands if is_sum(c)}
+    if not aggregates or len(aggregates) >= len(cands) - 1:
+        return {}
+    out = {sid: "total" for sid in totals}
+    for c in cands:
+        out[c] = "agregado" if c in aggregates else "principal"
+    for sid in vals:
+        out.setdefault(sid, "principal")
+    return out
+
+
 def _handle_rank_series(args: dict, payload: dict) -> str:
     """Rankea todas las series del cuadro por una métrica en un período dado.
 
@@ -855,18 +1112,50 @@ def _handle_rank_series(args: dict, payload: dict) -> str:
     metric = args["metric"]
     order = args.get("order", "desc")
 
-    entries = (
-        payload.get("cuadro_summaries", {})
-        .get("rankings", {})
-        .get(freq, {})
-        .get(period)
-    )
+    by_period = payload.get("cuadro_summaries", {}).get("rankings", {}).get(freq, {}) or {}
+    scope = set(answer_series_ids(series_list))
+    nota_periodo = None
+
+    def _scoped(items: Any) -> List[Dict[str, Any]]:
+        return [e for e in items or [] if e.get("series_id") in scope] if scope else list(items or [])
+
+    entries = by_period.get(period)
+    if len(_scoped(entries)) < 2 and by_period:
+        # El período pedido no tiene datos para las series del ranking (p. ej. 3T del PIB nacional en el cuadro
+        # regional, cuyas regiones llegan al 2T): se usa el último período con datos completos, sin que el LLM elija.
+        candidates = [p for p, items in by_period.items() if len(_scoped(items)) >= 2 and str(p) <= str(period)]
+        if not candidates:
+            candidates = [p for p, items in by_period.items() if len(_scoped(items)) >= 2]
+        if candidates:
+            used = max(candidates, key=str)
+            nota_periodo = (f"El período {period} no está publicado para estas series; el último período publicado "
+                            f"es {used}. Responde con {used} y dilo en la primera frase.")
+            logger.info("[RANK] período %s sin datos para el ranking → %s", period, used)
+            period, entries = used, by_period.get(used)
     if not entries:
         return json.dumps(
             {"error": f"Sin datos de ranking para frecuencia '{freq}' período '{period}'"},
             ensure_ascii=False,
         )
+    if scope and len(scope) < len(series_list):
+        entries = _scoped(entries) or entries
 
+    nivel = str(args.get("nivel") or "principal").lower()
+    levels = series_levels(series_list)
+    if nivel in ("principal", "detalle") and levels:
+        wanted = {sid for sid, lv in levels.items() if lv == nivel}
+        if not wanted and "agregado" in levels.values():
+            # Cuadro sin subactividades (IMACEC contribución): "detalle" = las actividades principales.
+            nivel = "principal"
+            wanted = {sid for sid, lv in levels.items() if lv == nivel}
+        filtered = [e for e in entries if e.get("series_id") in wanted]
+        entries = filtered or entries
+    else:
+        nivel = "todos"
+    if "agregado" in levels.values():
+        # El total y los agregados (Producción de bienes, No minero) se solapan con las actividades: nunca
+        # se rankean junto a ellas (PLAN_GRAFICO_INDICADOR_NUEVO §2.3).
+        entries = [e for e in entries if levels.get(e.get("series_id")) not in ("total", "agregado")] or entries
     ranked = sorted(
         [e for e in entries if e.get(metric) is not None],
         key=lambda x: x[metric],
@@ -884,6 +1173,10 @@ def _handle_rank_series(args: dict, payload: dict) -> str:
             "metric": metric,
             "order": order,
             "ranking": ranked,
+            "nivel": nivel,
+            "nota_nivel": ("Ranking de actividades de un mismo nivel de desglose (principales). Para el detalle de "
+                           "subactividades usa nivel='detalle'. No mezcles niveles en la respuesta.") if nivel != "todos" else None,
+            **({"periodo_usado": period, "nota_periodo": nota_periodo} if nota_periodo else {}),
             "_units_note": _UNITS_NOTE,
         },
         ensure_ascii=False,
@@ -927,6 +1220,526 @@ def _handle_get_extrema(args: dict, payload: dict) -> str:
 # Dispatcher principal
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Gráficos con series de varios cuadros (PLAN_AJUSTES_3 §2.4)
+# ---------------------------------------------------------------------------
+_FREQ_ORDER = ("M", "T", "A")
+
+BUSCAR_SERIE_TOOL: Dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "buscar_serie",
+        "description": (
+            "Busca en la Base de Datos Estadísticos una serie que NO está en el cuadro actual (por ejemplo, "
+            "el PIB cuando el gráfico activo es del IMACEC) y la deja disponible para plot_series y "
+            "get_series_data. Devuelve los series_id encontrados, su cuadro y las frecuencias disponibles. "
+            "Úsala sólo para agregar al gráfico o comparar una serie de otro indicador."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "indicador": {"type": "string", "description": "pib, imacec, pib regional… tal como lo nombra el usuario."},
+                "actividad": {"type": ["string", "null"], "description": "Actividad o sector (minería, no minero…) o null."},
+                "region": {"type": ["string", "null"], "description": "Región de Chile o null."},
+                "componente": {"type": ["string", "null"], "description": "Componente del gasto o null."},
+                "desestacionalizada": {"type": "boolean", "description": "true si se pide la serie desestacionalizada."},
+            },
+            "required": ["indicador"],
+        },
+    },
+}
+
+BUSCAR_SERIE_INSTRUCTION = (
+    "Si el usuario pide graficar o agregar una serie que no está en el cuadro actual (otro indicador), llama "
+    "`buscar_serie` y luego `plot_series` con TODAS las series del gráfico activo más la nueva, salvo que diga "
+    "'solo' o 'en vez de' (entonces reemplaza el gráfico). Si las series no comparten frecuencia, usa la "
+    "frecuencia común que indique plot_series y menciónalo en el texto."
+)
+
+
+def _store_dir():
+    from pathlib import Path
+
+    try:
+        from orchestrator.graph.nodes.data import _DATA_STORE_DIR
+
+        return Path(_DATA_STORE_DIR)
+    except Exception:  # pragma: no cover - fallback de ruta
+        return Path(__file__).resolve().parent.parent / "memory" / "data_store"
+
+
+_SIBLING_CACHE: Dict[Tuple[str, float], Dict[str, Any]] = {}
+
+
+def _load_store_file(name: str) -> Optional[Dict[str, Any]]:
+    from pathlib import Path
+
+    safe = Path(str(name or "")).name
+    if not safe.endswith(".json"):
+        return None
+    path = _store_dir() / safe
+    try:
+        key = (str(path), path.stat().st_mtime)
+    except OSError:
+        return None
+    if key not in _SIBLING_CACHE:
+        try:
+            _SIBLING_CACHE.clear() if len(_SIBLING_CACHE) > 32 else None
+            _SIBLING_CACHE[key] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+    return _SIBLING_CACHE[key]
+
+
+def _sibling_block(series: Dict[str, Any], freq: str) -> Optional[Dict[str, Any]]:
+    """Bloque de datos de la misma serie en el archivo hermano de otra frecuencia (…_T.json → …_A.json)."""
+    name = str(series.get("_cuadro_file") or "")
+    if not re.search(r"_[MTA]\.json$", name):
+        return None
+    sibling = _load_store_file(re.sub(r"_[MTA]\.json$", f"_{freq}.json", name))
+    if not isinstance(sibling, dict):
+        return None
+    for item in sibling.get("series") or []:
+        if isinstance(item, dict) and item.get("series_id") == series.get("series_id"):
+            block = (item.get("data") or {}).get(freq)
+            return block if block else None
+    return None
+
+
+def ensure_frequency(payload: Dict[str, Any], series_id: str, freq: str) -> bool:
+    """True si la serie tiene (o puede cargar desde su archivo hermano) esa frecuencia.
+
+    No muta los dicts del data_store: la serie se reemplaza por una copia con el bloque agregado.
+    """
+    freq = str(freq or "").upper()
+    series_list = payload.get("series") or []
+    for i, item in enumerate(series_list):
+        if not isinstance(item, dict) or item.get("series_id") != series_id:
+            continue
+        if (item.get("data") or {}).get(freq):
+            return True
+        block = _sibling_block(item, freq)
+        if not block:
+            return False
+        copy = dict(item)
+        copy["data"] = {**(item.get("data") or {}), freq: block}
+        new_list = list(series_list)
+        new_list[i] = copy
+        payload["series"] = new_list
+        return True
+    return False
+
+
+def available_frequencies(payload: Dict[str, Any], series_id: str) -> List[str]:
+    """Frecuencias de la serie: las del cuadro cargado + las de sus archivos hermanos."""
+    series = _find_series(payload.get("series") or [], series_id)
+    if not series:
+        return []
+    out = set(_ordered_available_frequencies(series))
+    for freq in _FREQ_ORDER:
+        if freq not in out and _sibling_block(series, freq):
+            out.add(freq)
+    return [f for f in _FREQ_ORDER if f in out]
+
+
+def answer_series_ids(series_list: List[Dict[str, Any]]) -> List[str]:
+    """Series que se responden/rankean en un cuadro (PLAN_CORRECCIONES_QA_DIC A7), sin mirar el texto.
+
+    - Cuadro regional (2+ series con ``classification_series.region``): sólo las regiones; el PIB nacional,
+      el subtotal regionalizado y el extrarregional no son regiones y tienen otro calendario.
+    - Cuadro con niveles detectados: sin el total ni los agregados.
+    - Si no: todas.
+    """
+    items = [x for x in series_list or [] if isinstance(x, dict) and x.get("series_id")]
+    regional = [x for x in items if (x.get("classification_series") or {}).get("region")]
+    if len(regional) >= 2:
+        return [str(x["series_id"]) for x in regional]
+    levels = series_levels(items) if len(items) > 1 else {}
+    if levels:
+        keep = [str(x["series_id"]) for x in items if levels.get(x["series_id"]) not in ("total", "agregado")]
+        if keep:
+            return keep
+    return [str(x["series_id"]) for x in items]
+
+
+def published_last_period(payload: Dict[str, Any], freq: Optional[str]) -> Optional[str]:
+    """Último período publicado de las series que se responden (el más frecuente entre sus últimos registros).
+
+    "Último mes/trimestre" se resuelve contra este dato y no contra el calendario: el PIB regional llega a
+    2026-Q2 aunque el nacional ya tenga 2026-Q3, y el IMACEC de octubre aún no está cuando hoy es noviembre.
+    """
+    from collections import Counter
+
+    if not freq:
+        return None
+    series_list = payload.get("series") or []
+    lasts: List[str] = []
+    for sid in answer_series_ids(series_list):
+        found = _find_series(series_list, sid)
+        records = _series_records(found or {}, freq)
+        if records and records[-1].get("period"):
+            lasts.append(str(records[-1]["period"]))
+    if not lasts:
+        return None
+    counts = Counter(lasts).most_common()
+    top = counts[0][1]
+    return min(p for p, c in counts if c == top)
+
+
+def common_frequency(payload: Dict[str, Any], series_ids: List[str]) -> Optional[str]:
+    """La frecuencia más detallada que tienen TODAS las series (IMACEC M/T/A + PIB T/A → T)."""
+    sets = [set(available_frequencies(payload, sid)) for sid in series_ids]
+    if not sets:
+        return None
+    common = set.intersection(*sets)
+    return next((f for f in _FREQ_ORDER if f in common), None)
+
+
+def last_period(payload: Dict[str, Any], series_ids: List[str], freq: str) -> Optional[str]:
+    """Último período común (el menor de los últimos) de las series en esa frecuencia."""
+    lasts = []
+    for sid in series_ids:
+        if not ensure_frequency(payload, sid, freq):
+            continue
+        series = _find_series(payload.get("series") or [], sid)
+        records = _series_records(series or {}, freq)
+        if records:
+            lasts.append(str(records[-1].get("period")))
+    return min(lasts) if lasts else None
+
+
+_METRIC_ALIASES = {"yoy_pct": ("yoy_pct", "yoy"), "pct": ("pct", "prev_period"), "value": ("value",)}
+
+
+def metric_available(payload: Dict[str, Any], series_ids: List[str], freq: str, metric: str) -> bool:
+    """True si alguna de las series trae esa métrica en sus registros (PLAN_GRAFICO_CONTINUIDAD).
+
+    Los cuadros de contribución (``derived_rates_enabled=False``) sólo traen ``value``: pedirles ``yoy_pct``
+    deja el gráfico y el texto sin datos aunque el dato exista. Sin series o sin registros → True (no se decide).
+    """
+    fields = _METRIC_ALIASES.get(str(metric or "").lower(), (metric,))
+    seen = False
+    for sid in series_ids or []:
+        if not ensure_frequency(payload, sid, freq):
+            continue
+        records = _series_records(_find_series(payload.get("series") or [], sid) or {}, freq)
+        for rec in records[-24:]:
+            seen = True
+            if any(rec.get(f) is not None for f in fields):
+                return True
+    return not seen
+
+
+def _handle_buscar_serie(args: dict, payload: dict) -> str:
+    finder = payload.get("_series_finder")
+    if not callable(finder):
+        return json.dumps({"error": "buscar_serie no está disponible en este turno"}, ensure_ascii=False)
+    indicador = str(args.get("indicador") or "").strip()
+    if not indicador:
+        return json.dumps({"error": "falta indicador"}, ensure_ascii=False)
+    if args.get("desestacionalizada") and "desestacional" not in indicador.lower():
+        indicador = f"{indicador} desestacionalizado"
+    prepared = finder({
+        "indicador": indicador, "actividad": args.get("actividad"), "region": args.get("region"),
+        "componente": args.get("componente"), "frecuencia": None, "periodo": None, "medida": None,
+        "referencia_sesion": False,
+    })
+    if not prepared:
+        return json.dumps({"error": f"No encontré una serie para '{indicador}' en la BDE"}, ensure_ascii=False)
+    obs = prepared.get("obs") or {}
+    cuadro_file = str((prepared.get("match") or {}).get("file_path") or "")
+    from pathlib import Path
+
+    existing = {s.get("series_id") for s in payload.get("series") or [] if isinstance(s, dict)}
+    added: List[Dict[str, Any]] = []
+    new_list = list(payload.get("series") or [])
+    for item in (obs.get("series") or [])[:6]:
+        if not isinstance(item, dict) or not item.get("series_id"):
+            continue
+        tagged = dict(item)
+        tagged.setdefault("cuadro_name", obs.get("cuadro_name"))
+        tagged.setdefault("source_url", obs.get("source_url"))
+        tagged.setdefault("_cuadro_file", Path(cuadro_file).name)
+        if tagged["series_id"] not in existing:
+            new_list.append(tagged)
+            existing.add(tagged["series_id"])
+        added.append(tagged)
+    payload["series"] = new_list
+    found = []
+    for item in added[:4]:
+        found.append({
+            "series_id": item["series_id"],
+            "short_title": item.get("short_title") or item.get("title"),
+            "cuadro": item.get("cuadro_name"),
+            "frecuencias_disponibles": available_frequencies(payload, item["series_id"]),
+        })
+    active = [str(x) for x in payload.get("_active_chart_series") or []]
+    response: Dict[str, Any] = {
+        "ok": True,
+        "series": found,
+        "nota": "Series cargadas: úsalas con plot_series (junto a las del gráfico activo) o get_series_data.",
+    }
+    if active and found:
+        ids = active + [x["series_id"] for x in found[:1] if x["series_id"] not in active]
+        response["series_grafico_activo"] = active
+        response["siguiente_paso"] = (
+            f"Llama plot_series con series={ids} (las del gráfico activo más la nueva) y una frecuencia común: "
+            f"{common_frequency(payload, ids) or 'la que indique plot_series'}."
+        )
+    return json.dumps(response, ensure_ascii=False)
+
+
+def _series_records(series: Dict[str, Any], freq: str) -> List[Dict[str, Any]]:
+    """Registros de una serie para una frecuencia (misma fuente que get_series_data)."""
+    block = (series.get("data") or {}).get(str(freq or "").upper()) or {}
+    return list(block.get("records") or [])
+
+
+def _norm_title(text: str) -> str:
+    """Título comparable: minúsculas, sin tildes ni espacios repetidos."""
+    import unicodedata
+
+    plain = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode()
+    return " ".join(plain.lower().split())
+
+
+def _convert_period(period: Any, freq: str) -> Optional[str]:
+    """'2021-09' / '2021-Q3' / '2021' a la frecuencia pedida (formato fijo, sin regex)."""
+    text = str(period or "").strip()
+    if len(text) < 4 or not text[:4].isdigit():
+        return None
+    year = text[:4]
+    if freq == "A":
+        return year
+    if freq == "T":
+        if "-Q" in text:
+            return text[:7]
+        if len(text) >= 7 and text[5:7].isdigit():
+            return f"{year}-Q{(int(text[5:7]) - 1) // 3 + 1}"
+        return f"{year}-Q1"
+    return text if len(text) >= 7 and text[4] == "-" and "Q" not in text else None
+
+
+def _mark_coincident_series(spec: Any, data: Dict[str, List[List[Any]]], tol: float = 1e-4) -> Optional[str]:
+    """Series con los mismos valores en todos sus períodos comunes (p. ej. IMACEC trimestral = PIB trimestral,
+    porque el IMACEC se cuadra con las cuentas nacionales): la segunda va punteada y se devuelve una nota para
+    el texto. Comparación numérica, sin mirar nombres (QA dic-2 C4)."""
+    pairs: List[str] = []
+    seen: List[Any] = []
+    for s in spec.series:
+        mine = {p: v for p, v in data.get(s.series_id) or []}
+        for prev in seen:
+            other = {p: v for p, v in data.get(prev.series_id) or []}
+            common = set(mine) & set(other)
+            if len(common) >= 2 and all(abs(float(mine[p]) - float(other[p])) <= tol for p in common):
+                s.estilo = "punteada"
+                pairs.append(f"{s.name} coincide con {prev.name}")
+                break
+        seen.append(s)
+    if not pairs:
+        return None
+    return ("En el gráfico " + "; ".join(pairs) + " en todos los períodos (las líneas se superponen; la repetida va "
+            "punteada). Dilo en una frase: es esperable cuando una serie se cuadra con la otra (el IMACEC trimestral "
+            "se ajusta al PIB trimestral de cuentas nacionales).")
+
+
+def _handle_plot_series(args: dict, payload: dict) -> str:
+    """Valida la spec y arma los datos del gráfico.
+
+    Al LLM sólo vuelve el resumen (``plotted``); ``_chart`` (spec + datos) lo
+    extrae ``response.py`` y lo envía al front como evento SSE ``chart``.
+    """
+    from orchestrator.data.view import PALETTE, PlotSpec
+
+    raw = args.get("spec", args) if isinstance(args, dict) else {}
+    metric = str((raw or {}).get("metric") or "value").strip().lower() if isinstance(raw, dict) else "value"
+    if metric not in _PLOT_METRICS:
+        metric = "value"
+    try:
+        spec = PlotSpec.model_validate({k: v for k, v in (raw or {}).items() if k != "metric"})
+    except Exception as exc:
+        return json.dumps({"error": f"spec inválida: {exc}"[:600]}, ensure_ascii=False)
+
+    series_list = payload.get("series", []) or []
+    levels = _cached_levels(payload)
+    dropped: List[str] = []
+    if "agregado" in levels.values():
+        kinds = {levels.get(x.series_id) for x in spec.series}
+        if "principal" in kinds and "agregado" in kinds:
+            # Gráfico de actividades: los agregados (Producción de bienes, No minero) duplican a sus componentes.
+            dropped = [x.series_id for x in spec.series if levels.get(x.series_id) == "agregado"]
+            spec.series = [x for x in spec.series if levels.get(x.series_id) != "agregado"]
+            logger.info("[PLOT] agregados quitados de un gráfico de actividades: %s", dropped)
+    # Series de distinta frecuencia (IMACEC M + PIB T): se grafica en la frecuencia común más detallada, de forma
+    # determinista (PLAN_CORRECCIONES_QA_DIC A1). Antes la tool devolvía error y el LLM terminaba sin gráfico.
+    freq_note = None
+    ids_all = [x.series_id for x in spec.series]
+    if len(ids_all) > 1 and any(_find_series(series_list, sid) for sid in ids_all) \
+            and not all(ensure_frequency(payload, sid, spec.frequency) for sid in ids_all):
+        common = common_frequency(payload, ids_all)
+        if common and common != spec.frequency:
+            names = {"M": "mensual", "T": "trimestral", "A": "anual"}
+            freq_note = (f"Las series tienen frecuencias distintas: el gráfico se muestra en frecuencia "
+                         f"{names.get(common, common)}, la común a todas. Menciónalo en una frase.")
+            logger.info("[PLOT] frecuencia %s → %s (común a %s)", spec.frequency, common, ids_all)
+            spec.frequency = common
+            spec.period_start = _convert_period(spec.period_start, common) if spec.period_start else None
+            spec.period_end = _convert_period(spec.period_end, common) if spec.period_end else None
+    data: Dict[str, List[List[Any]]] = {}
+    summary: List[Dict[str, Any]] = []
+    for i, s in enumerate(spec.series):
+        found = _find_series(payload.get("series", []) or [], s.series_id)
+        if not found:
+            return json.dumps({
+                "error": f"series_id no existe en el cuadro: {s.series_id}",
+                "available_series": _compact_series_catalog(series_list),
+            }, ensure_ascii=False)
+        if ensure_frequency(payload, s.series_id, spec.frequency):
+            found = _find_series(payload.get("series", []) or [], s.series_id) or found
+        records = _series_records(found, spec.frequency)
+        if not records:
+            ids = [x.series_id for x in spec.series]
+            return json.dumps({
+                "error": f"Frecuencia '{spec.frequency}' no disponible para {s.series_id}",
+                "available_frequencies": available_frequencies(payload, s.series_id)
+                or _ordered_available_frequencies(found),
+                "frecuencia_comun": common_frequency(payload, ids),
+                "hint": "Vuelve a llamar plot_series con frecuencia_comun para todas las series y menciónalo en el texto.",
+            }, ensure_ascii=False)
+        records = _apply_period_range_filter(records, spec.frequency, spec.period_start, spec.period_end)
+        points = [
+            [r.get("period"), round(v, 6)]
+            for r in records
+            if (v := _get_record_metric(r, metric)) is not None and r.get("period")
+        ]
+        if not points:
+            return json.dumps({"error": f"sin datos para {s.series_id} ({metric}) en el rango pedido"},
+                              ensure_ascii=False)
+        data[s.series_id] = points
+        # La leyenda sale del dato, no del modelo: si el nombre que escribió no contiene el título real de la
+        # serie (p. ej. "Servicios personales" sobre la serie de Construcción), se usa el título real.
+        real_title = str(found.get("short_title") or "").strip()
+        if not s.name or (real_title and _norm_title(real_title) not in _norm_title(s.name)):
+            s.name = real_title or s.series_id
+        if not s.color:
+            s.color = PALETTE[i % len(PALETTE)]
+        # Valores graficados (últimos 8) para que el texto comente cifras reales y no invente las de
+        # períodos intermedios. Porcentajes como texto con '%' (convención: nunca % numéricos al LLM).
+        def _fmt(v: float) -> str:
+            return f"{v:.2f}%" if metric in ("yoy_pct", "pct") else f"{v:,.1f}"
+
+        summary.append({
+            "series_id": s.series_id,
+            "name": s.name,
+            "titulo_serie": real_title or s.name,
+            **({"nivel": levels[s.series_id]} if s.series_id in levels and "agregado" in levels.values() else {}),
+            "points": len(points),
+            "first_period": points[0][0],
+            "last_period": points[-1][0],
+            "valores_graficados": [{"period": p, "valor": _fmt(v)} for p, v in points[-8:]],
+        })
+
+    # Un solo período se permite en columnas (comparación entre series, p. ej. las 16 regiones en un trimestre).
+    if all(item["points"] < 2 for item in summary) and spec.chart.type != "column":
+        return json.dumps({
+            "error": "rango demasiado corto: un gráfico necesita al menos 2 períodos por serie",
+            "hint": ("Amplía period_start (por ejemplo, 5 años antes de period_end) u omite el rango. Para comparar "
+                     "muchas series en un solo período (p. ej. todas las regiones en un trimestre) usa chart.type='column'."),
+        }, ensure_ascii=False)
+
+    # Rango del panel = rango GRAFICADO (QA dic-2 C4): "desde 2020" dejaba period_end en el fin del año en curso
+    # (2026-Q4) aunque el último dato es 2026-Q3. Formato de período fijo: el orden de texto es cronológico.
+    all_periods = sorted({str(p[0]) for pts in data.values() for p in pts})
+    if all_periods:
+        spec.period_start, spec.period_end = all_periods[0], all_periods[-1]
+    coincide_note = _mark_coincident_series(spec, data)
+
+    spec_dump = spec.model_dump()
+    spec_dump["metric"] = metric
+    # Fuente por serie: en gráficos de varios cuadros cada serie conserva su cuadro y enlace BDE.
+    sources = []
+    for item in spec.series:
+        found = _find_series(payload.get("series") or [], item.series_id) or {}
+        sources.append({
+            "series_id": item.series_id,
+            "name": item.name,
+            "cuadro_name": found.get("cuadro_name") or payload.get("cuadro_name", ""),
+            "source_url": found.get("source_url") or payload.get("source_url", ""),
+        })
+    return json.dumps({
+        "ok": True,
+        "plotted": summary,
+        "metric": metric,
+        "note": ("Gráfico enviado al panel lateral. Para comentar cifras usa sólo valores_graficados, "
+                 "get_series_data o inspect_view; no menciones períodos ni cifras que no aparezcan ahí."),
+        **({"nota_niveles": ("Se quitaron agregados que duplican a sus actividades: "
+                             + ", ".join(str((_find_series(series_list, d) or {}).get("short_title") or d) for d in dropped)
+                             + ". Al nombrar actividades usa sólo las de nivel 'principal'; la serie 'total' es el "
+                             "indicador, no una actividad.")} if dropped else {}),
+        **({"nota_frecuencia": freq_note} if freq_note else {}),
+        **({"nota_coincidencia": coincide_note} if coincide_note else {}),
+        "_chart": {
+            "spec": spec_dump,
+            "data": data,
+            "source_url": payload.get("source_url", ""),
+            "cuadro_name": payload.get("cuadro_name", ""),
+            "sources": sources,
+        },
+    }, ensure_ascii=False)
+
+
+def _handle_inspect_view(args: dict, payload: dict) -> str:
+    """Estadísticas deterministas por serie (patrón eStudio inspect_view).
+
+    Los porcentajes de ``last``/``previous`` pasan por _add_display_fields
+    (strings con %): ningún porcentaje numérico llega al LLM.
+    """
+    series_ids = args.get("series_ids") or []
+    if isinstance(series_ids, str):
+        series_ids = [series_ids]
+    freq = str(args.get("frequency") or "").upper()
+    if not series_ids or freq not in {"M", "T", "A"}:
+        return json.dumps({"error": "requiere series_ids (lista) y frequency M/T/A"}, ensure_ascii=False)
+    series_list = payload.get("series", []) or []
+    out: List[Dict[str, Any]] = []
+    for sid in [str(s) for s in series_ids][:8]:
+        ensure_frequency(payload, sid, freq)
+        found = _find_series(payload.get("series", []) or [], sid)
+        if not found:
+            out.append({"series_id": sid, "error": "no existe en el cuadro"})
+            continue
+        recs = _series_records(found, freq)
+        if not recs:
+            out.append({"series_id": sid, "error": f"frecuencia {freq} no disponible",
+                        "available_frequencies": _ordered_available_frequencies(found)})
+            continue
+        recs = _apply_period_range_filter(recs, freq, args.get("period_start"), args.get("period_end"))
+        vals = [(r.get("period"), _safe_float(r.get("value"))) for r in recs]
+        vals = [(p, v) for p, v in vals if p and v is not None]
+        if not vals:
+            out.append({"series_id": sid, "error": "sin datos en el rango"})
+            continue
+        last = recs[-1]
+        prev = recs[-2] if len(recs) > 1 else None
+        vmin = min(vals, key=lambda x: x[1])
+        vmax = max(vals, key=lambda x: x[1])
+        out.append({
+            "series_id": sid,
+            "title": found.get("short_title") or found.get("long_title"),
+            "frequency": freq,
+            "observations": len(vals),
+            "first_period": vals[0][0],
+            "last_period": vals[-1][0],
+            "last": _add_display_fields(dict(last)),
+            "previous": _add_display_fields(dict(prev)) if prev else None,
+            "mean_value": round(sum(v for _, v in vals) / len(vals), 4),
+            "min_value": {"period": vmin[0], "value": round(vmin[1], 4)},
+            "max_value": {"period": vmax[0], "value": round(vmax[1], 4)},
+        })
+    return json.dumps({"series": out, "source_url": payload.get("source_url", ""), "_units_note": _UNITS_NOTE},
+                      ensure_ascii=False)
+
+
 def handle_tool_call(name: str, args: dict, payload: dict) -> str:
     """Ejecuta una herramienta y devuelve el resultado como JSON string.
 
@@ -953,6 +1766,9 @@ def handle_tool_call(name: str, args: dict, payload: dict) -> str:
         "search_periods": _handle_search_periods,
         "rank_series":    _handle_rank_series,
         "get_extrema":    _handle_get_extrema,
+        "plot_series":    _handle_plot_series,
+        "inspect_view":   _handle_inspect_view,
+        "buscar_serie":   _handle_buscar_serie,
     }
 
     handler = _HANDLERS.get(name)

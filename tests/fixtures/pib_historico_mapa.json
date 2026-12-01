@@ -1,0 +1,18 @@
+[
+  {"id": "D1", "grupo": "DATOS", "pregunta": "cual fue el primer pib", "ruta": "datos", "periodo_tipo": "primero",
+   "frecuencia": "A", "calculo": "yoy", "precios": "co", "cuadro": "CCNN_HIST18_CORR", "anio": "1960"},
+  {"id": "D2", "grupo": "DATOS", "pregunta": "cual fue el primer pib trimestral", "ruta": "datos", "periodo_tipo": "primero",
+   "frecuencia": "T", "calculo": "yoy", "precios": "enc", "cuadro": "CCNN2018_P0_V2", "anio": "1996"},
+  {"id": "D3", "grupo": "DATOS", "pregunta": "cual fue el primer pib desestacionalizado", "ruta": "datos", "periodo_tipo": "primero",
+   "frecuencia": "T", "calculo": "prev_period", "precios": "enc", "cuadro": "CCNN2018_P0_V2", "anio": "1996"},
+  {"id": "D4", "grupo": "DATOS", "pregunta": "cual fue el primer imacec", "ruta": "datos", "periodo_tipo": "primero",
+   "frecuencia": "M", "calculo": null, "precios": null, "cuadro": "IMACEC", "anio": null},
+  {"id": "D5", "grupo": "DATOS", "pregunta": "cual fue el primer imacec desestacionalizado", "ruta": "datos", "periodo_tipo": "primero",
+   "frecuencia": "M", "calculo": "prev_period", "precios": null, "cuadro": "IMACEC", "anio": null},
+  {"id": "M1", "grupo": "METOD", "pregunta": "cuando se publico el primer pib", "ruta": "historia", "historia_concepto": "pib", "anio": "1960"},
+  {"id": "M2", "grupo": "METOD", "pregunta": "cual es el pib mas antiguo", "ruta": "historia", "historia_concepto": "pib", "anio": "1960"},
+  {"id": "M3", "grupo": "METOD", "pregunta": "desde cuando se publica la inversion en chile", "ruta": "historia", "historia_concepto": "inversion", "anio": "1960"},
+  {"id": "M4", "grupo": "METOD", "pregunta": "desde cuando se publica la demanda interna", "ruta": "historia", "historia_concepto": "demanda_interna", "anio": "1960"},
+  {"id": "M5", "grupo": "METOD", "pregunta": "desde cuando se publica el ahorro", "ruta": "historia", "historia_concepto": "ahorro", "anio": "1960"},
+  {"id": "M6", "grupo": "METOD", "pregunta": "desde cuando se publican las exportaciones e importaciones", "ruta": "historia", "historia_concepto": "exportaciones", "anio": "1960"}
+]

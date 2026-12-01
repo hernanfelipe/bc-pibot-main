@@ -1,0 +1,13 @@
+# Nunca copiar a la imagen secretos ni estado local del panel /sync
+.env
+.env.*
+!.env.example
+env.txt
+# Credenciales BDE guardadas desde el panel (permisos 600) e historial del sync
+orchestrator/memory/data_store/_admin/
+# Artefactos locales
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.git/

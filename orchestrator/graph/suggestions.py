@@ -116,7 +116,91 @@ def extract_chart_metadata_from_output(output: str) -> Optional[Dict[str, str]]:
     }
 
 
+_IND_NAMES = {"pib": "PIB", "imacec": "IMACEC"}
+_PERIOD_WORD = {"M": "mes", "T": "trimestre", "Q": "trimestre", "A": "año"}
+
+
+def _display_indicator(value: Any) -> Optional[str]:
+    text = _coerce_indicator_value(value)
+    if not text:
+        return None
+    text = str(text).strip().strip("¿?").strip()
+    low = text.lower()
+    for key, name in _IND_NAMES.items():
+        if low == key or low.startswith(key + " "):
+            return name + text[len(key):]
+    return text
+
+
+def contextual_suggestions(state: AgentState) -> Optional[List[str]]:
+    """Sugerencias que siguen el hilo: usan la serie, el período, el gráfico y la ruta del turno.
+
+    Devuelve None si no hay contexto suficiente (se usan las plantillas por indicador).
+    Las frases están redactadas como seguimiento ("esta serie", "compárala") para que el
+    clasificador reutilice el workspace al hacer clic.
+    """
+    route = str(state.get("route_decision") or "").lower()
+    hybrid = state.get("hybrid") if isinstance(state.get("hybrid"), dict) else {}
+    sub = ((hybrid or {}).get("route") or {}).get("sub")
+    ws = state.get("workspace") if isinstance(state.get("workspace"), dict) else {}
+    entities = state.get("entities") or []
+    ent = next((e for e in entities if isinstance(e, dict)), {}) or {}
+    ind = _display_indicator(ws.get("indicator") or ent.get("indicator") or ent.get("indicador"))
+    year = datetime.date.today().year
+    since = year - 6
+    other = "PIB" if (ind or "").upper().startswith("IMACEC") else "IMACEC"
+
+    starters = ["¿Cuál fue el último IMACEC?", "¿Cuánto creció el PIB el último trimestre?",
+                f"Grafica el IMACEC desde {since}"]
+    if route == "general":
+        return starters
+    if sub == "freq_unsupported":
+        from orchestrator.classifier.hybrid import alternatives
+
+        bad = ((hybrid or {}).get("route") or {}).get("series") or [{}]
+        return alternatives(bad[0].get("indicador"))
+    if sub == "calendar":
+        pubs = ((hybrid or {}).get("result") or {}).get("calendario_publicacion") or []
+        target = "PIB" if any(p.startswith("pib") or p == "cuentas_nacionales" for p in pubs) else (
+            "IMACEC" if "imacec" in pubs else None)
+        if target:
+            return [f"¿Cuál fue el último {target}?", "¿Qué otras publicaciones vienen próximamente?",
+                    f"¿Qué mide el {target}?"]
+        return ["¿Qué otras publicaciones vienen próximamente?", "¿Cuándo sale el próximo IMACEC?",
+                "¿Qué proyecciones publica el IPoM?"]
+    if sub in ("history", "projection") or route == "rag":
+        if not ind:
+            return None
+        return [f"¿Cuál es el último valor del {ind}?", f"Grafica el {ind} desde {since}",
+                f"¿Cuándo se publica el próximo {ind}?"]
+    if route not in ("data", "hybrid") or not ws:
+        return None
+    if ws.get("multi_series"):
+        return [f"Grafica estas series desde {since}", "¿Cuál creció más en el último año?",
+                "Analiza la evolución de estas series en el último año"]
+    if not ind:
+        return None
+    if sub == "analysis":
+        return ["Grafica esta serie", "¿Cuál fue el valor más alto del período?", f"Compárala con el {other}"]
+    period_word = _PERIOD_WORD.get(str(ws.get("frequency") or "").upper(), "período")
+    region = _coerce_indicator_value(ent.get("region"))
+    if ws.get("last_spec"):
+        return ["Muéstralo en columnas", "Analiza la tendencia de esta serie", f"Agrégale el {other} al gráfico"]
+    if region:
+        return [f"¿Qué región creció más?", f"Grafica esta serie desde {since}",
+                f"¿Y el mismo {period_word} del año anterior?"]
+    return [f"Grafica esta serie desde {since}", f"¿Y el mismo {period_word} del año anterior?",
+            f"Compárala con el {other}"]
+
+
 def generate_suggested_questions(state: AgentState, intent_store: Optional[IntentStoreBase]) -> List[str]:
+    try:
+        contextual = contextual_suggestions(state)
+    except Exception:  # noqa: BLE001
+        logger.debug("[SUGGESTIONS] contexto no disponible", exc_info=True)
+        contextual = None
+    if contextual:
+        return contextual[:3]
     suggestions: List[str] = []
     session_id = state.get("session_id")
     entities = state.get("entities") or []
@@ -129,7 +213,7 @@ def generate_suggested_questions(state: AgentState, intent_store: Optional[Inten
         indicator = primary_entity.get("indicator") or primary_entity.get("indicador")
         component = primary_entity.get("activity") or primary_entity.get("component")
         seasonality = primary_entity.get("seasonality")
-    indicator = _coerce_indicator_value(indicator)
+    indicator = _display_indicator(indicator)
     component = _coerce_indicator_value(component)
     seasonality = _coerce_indicator_value(seasonality)
     classification = state.get("classification")

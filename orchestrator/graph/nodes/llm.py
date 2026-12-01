@@ -5,21 +5,24 @@ from __future__ import annotations
 import os
 import re
 import logging
-from typing import List, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 from langgraph.types import StreamWriter
 
 from ..state import (
     AgentState,
     _emit_stream_chunk,
+    _emit_ui_event,
     _ensure_text,
 )
 from ...llm.llm_adapter import (
     CALENDAR_URL,
     CALENDAR_LINK_MD,
     CALENDAR_LINK_LABEL,
-    _CALENDAR_KEYWORDS,
+    _is_calendar_question,
 )
+from rules.post_classifier import _build_history_answer, _build_projection_answer
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,24 @@ _BODY_CALENDAR_SENTENCE_RE = re.compile(
 )
 
 _FOOTER_MARKER = "para mayor información"
+
+# Cuántos documentos cita el footer de metodología. Se bajó de 2 a 1: las
+# fuentes llegan ordenadas por similitud, así que la primera es la relevante y
+# la segunda solía añadir ruido (p.ej. "qué es el IMACEC" citaba además la nota
+# técnica del IMACEC). Configurable por ambiente para poder revertirlo sin
+# reconstruir la imagen.
+_FOOTER_MAX_SOURCES = max(1, int(os.getenv("RAG_FOOTER_MAX_SOURCES", "1")))
+
+# Detecta si la respuesta YA entrega una referencia (markdown link o URL cruda).
+# Si el cuerpo ya cita un cuadro/enlace, NO se agrega el bloque
+# "Para mayor información…": se prioriza el enlace entregado por la respuesta
+# y se evita la doble referencia.
+_CONTAINS_LINK_RE = re.compile(r"\[[^\]]+\]\(https?://[^)]+\)|https?://\S+", re.IGNORECASE)
+
+
+def _contains_link(text: str) -> bool:
+    """True si el texto ya contiene un enlace (markdown o URL cruda)."""
+    return bool(_CONTAINS_LINK_RE.search(_ensure_text(text)))
 
 
 def _strip_calendar_from_body(text: str) -> str:
@@ -114,7 +135,7 @@ def _has_existing_methodology_footer(output: str, footer: str) -> bool:
     return False
 
 
-def _build_methodology_footer(adapter, question: str = "", max_sources: int = 2) -> str:
+def _build_methodology_footer(adapter, question: str = "", max_sources: int = 1) -> str:
     if adapter is None or not hasattr(adapter, "get_last_rag_sources"):
         sources: List = []
     else:
@@ -129,7 +150,10 @@ def _build_methodology_footer(adapter, question: str = "", max_sources: int = 2)
     # must ALWAYS be the first entry in the footer. We strip any retrieved
     # duplicate (regardless of position) and prepend the canonical one, so it
     # is never truncated by `max_sources`.
-    if question and _CALENDAR_KEYWORDS.search(question):
+    # `_is_calendar_question` excluye el EFECTO calendario: esas consultas son
+    # metodológicas y deben citar sus propias fuentes, no el calendario de
+    # publicaciones (que además ocuparía 1 de los 2 slots del footer).
+    if question and _is_calendar_question(question):
         sources = [
             s for s in sources
             if not (
@@ -176,6 +200,9 @@ def _run_llm(
     question = state.get("question", "")
     history = state.get("conversation_history") or []
     intent_info = state.get("intent_info")
+    _registro = (((state.get("hybrid") or {}).get("result") or {}).get("registro"))
+    if _registro == "simple":
+        intent_info = {**(intent_info if isinstance(intent_info, dict) else {}), "registro": "simple"}
     if not question:
         text = "No recibí una pregunta para responder."
         _emit_stream_chunk(text, writer)
@@ -208,6 +235,26 @@ def _run_llm(
     return {"output": "".join(collected)}
 
 
+def _rag_trace(question: str, answer: str, adapter: Any, session_id: Optional[str],
+               writer: Optional[StreamWriter]) -> Optional[Dict[str, Any]]:
+    """Traza RAG de la respuesta + evento UI 'sources'. Nunca lanza."""
+    try:
+        from orchestrator.rag import admin as retrieval_trace
+
+        if not retrieval_trace.enabled() or adapter is None or not hasattr(adapter, "get_last_rag_docs"):
+            return None
+        docs = adapter.get_last_rag_docs()
+        if not docs or _is_generation_error_output(answer):
+            return None
+        trace = retrieval_trace.build_trace(question, answer, docs, session_id=session_id, route="rag")
+        if trace:
+            _emit_ui_event(retrieval_trace.ui_event(trace), writer)
+        return trace
+    except Exception:  # noqa: BLE001
+        logger.warning("[RAG_NODE] traza RAG no disponible", exc_info=True)
+        return None
+
+
 def make_rag_node(llm_adapter):
     def rag_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
         intent_payload = state.get("intent")
@@ -227,14 +274,50 @@ def make_rag_node(llm_adapter):
             session_id[:12] if session_id else "(vacío)",
         )
 
+        # Respuesta determinista de HISTORIA (Rule19): "¿desde cuándo se publica
+        # el PIB?", "¿cuál es el PIB más antiguo?", "¿qué compilaciones de
+        # referencia existen?". Se responde sin invocar al LLM y con UN solo
+        # enlace al cuadro de la BDE (sin footer ⇒ sin doble referencia).
+        history_answer = _build_history_answer(question)
+        if history_answer:
+            logger.info("[RAG_NODE] Respuesta determinista de historia (Rule19)")
+            _emit_stream_chunk(history_answer, writer)
+            return {"output": history_answer}
+
+        # Respuesta determinista de PROYECCIONES (Rule22): el BCCh no publica
+        # proyecciones en la BDE, se derivan al IPoM. Igual que Rule19: sin
+        # llamar al LLM y con UN solo enlace (el return temprano evita el
+        # footer de metodología).
+        projection_answer = _build_projection_answer(question)
+        if projection_answer:
+            logger.info("[RAG_NODE] Respuesta determinista de proyecciones (Rule22)")
+            _emit_stream_chunk(projection_answer, writer)
+            return {"output": projection_answer}
+
         result = _run_llm(state, llm_adapter, writer=writer)
         current_output = _ensure_text(result.get("output"))
         current_output = _fix_calendar_url(current_output)
         current_output = _strip_calendar_from_body(current_output)
         current_output = _dedup_calendar_refs(current_output)
         result["output"] = current_output
-        footer = _build_methodology_footer(llm_adapter, question=question, max_sources=2)
-        if footer and not _is_generation_error_output(current_output) and not _has_existing_methodology_footer(current_output, footer):
+        # Cita por respaldo (PLAN_RAG_DETALLE): el pie cita el documento que respalda la respuesta, no el primero
+        # recuperado; el detalle (fragmentos con puntaje) viaja como evento "sources".
+        footer_adapter = llm_adapter
+        trace = _rag_trace(question, current_output, llm_adapter, session_id, writer)
+        if trace and trace.get("citas"):
+            from orchestrator.rag.admin import footer_sources
+
+            _sources = footer_sources(trace)
+            footer_adapter = SimpleNamespace(get_last_rag_sources=lambda: _sources)
+        footer = _build_methodology_footer(
+            footer_adapter, question=question, max_sources=_FOOTER_MAX_SOURCES
+        )
+        if (
+            footer
+            and not _is_generation_error_output(current_output)
+            and not _has_existing_methodology_footer(current_output, footer)
+            and not _contains_link(current_output)
+        ):
             result["output"] = f"{current_output}{footer}"
             _emit_stream_chunk(footer, writer)
 
@@ -257,6 +340,23 @@ def make_fallback_node(llm_adapter):
         return result
 
     return fallback_node
+
+
+def make_general_node(llm_adapter):
+    """R5 — nodo general: respuesta natural del LLM a preguntas fuera de PIB/IMACEC.
+
+    Usa un adapter en modo "general" (prompt sin cifras inventadas, sin opiniones
+    y con derivación a fuentes oficiales) y el historial de la conversación.
+    """
+
+    def general_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
+        result = _run_llm(state, llm_adapter, writer=writer)
+        logger.info("[GENERAL_NODE] respuesta natural fuera de dominio | output_len=%d",
+                    len(_ensure_text(result.get("output"))))
+        result["route_decision"] = "general"
+        return result
+
+    return general_node
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +391,17 @@ _OUT_OF_SCOPE_SUGGESTION_SYSTEM_PROMPT = (
 )
 
 # Tokens prohibidos en la sugerencia (defensa contra fugas del LLM).
-_OUT_OF_SCOPE_BLOCKLIST_RE = re.compile(
+# Filtro de SALIDA de la sugerencia de rechazo. Ojo: es distinto de
+# `Rule05.BLOCKLIST_RE` (que decide el ruteo) aunque antes compartían nombre;
+# se renombra para que no se confundan al editar.
+#
+# Su propósito es que el rechazo no termine afirmando datos de otro dominio. Se
+# acotó a los términos que representan una CIFRA o un INSTRUMENTO ajeno: los
+# nombres de cargos salieron de la lista porque impedían que el mensaje aludiera
+# al tema consultado —justo lo que se busca al darle la pregunta y temperatura
+# propia—. Decir "no manejo información sobre autoridades del Banco" es una
+# forma legítima de rechazar; afirmar un valor del dólar no lo es.
+_SCOPE_SUGGESTION_FORBIDDEN_RE = re.compile(
     r"\b("
     r"d[oó]lar(?:es)?|"
     r"euro|"
@@ -306,13 +416,13 @@ _OUT_OF_SCOPE_BLOCKLIST_RE = re.compile(
     r"uf|"
     r"utm|"
     r"bitcoin|cripto|"
-    r"presidenta?|"
-    r"consejer[oa]s?|"
-    r"divisi[oó]n(?:es)?|"
     r"hern[aá]n\s+fern[aá]ndez"
     r")\b",
     re.IGNORECASE,
 )
+
+# Alias por compatibilidad con tests y llamadores existentes.
+_OUT_OF_SCOPE_BLOCKLIST_RE = _SCOPE_SUGGESTION_FORBIDDEN_RE
 
 _GUARDRAIL_ECHO_RE = re.compile(
     r"esta\s+ia\s+responde\s+solamente\s+consultas\s+del\s+pib\s+e\s+imacec\.?",
@@ -352,27 +462,93 @@ def _sanitize_scope_suggestion(text: str) -> str:
 
 
 # Importes diferidos para evitar ciclo y para entornos sin langchain.
+# `langchain_core` es la dependencia real y está disponible tanto en el venv
+# local como en la imagen; el paquete paraguas `langchain` solo existe en la
+# imagen, así que importarlo de ahí dejaba esta ruta muerta en local — y por
+# tanto imposible de probar.
 try:
-    from langchain.messages import SystemMessage as _ScopeSystemMessage, HumanMessage as _ScopeHumanMessage  # type: ignore
+    from langchain_core.messages import (  # type: ignore
+        SystemMessage as _ScopeSystemMessage,
+        HumanMessage as _ScopeHumanMessage,
+    )
 except Exception:  # pragma: no cover
     _ScopeSystemMessage = None  # type: ignore
     _ScopeHumanMessage = None  # type: ignore
 
+# Temperatura propia del rechazo. El resto de los nodos corre a 0 por
+# reproducibilidad, pero aquí la variedad ES el objetivo: con temperatura 0 y un
+# prompt constante, todos los usuarios veían siempre el mismo párrafo.
+_SCOPE_SUGGESTION_TEMPERATURE = float(os.getenv("SCOPE_SUGGESTION_TEMPERATURE", "0.7"))
 
-def _generate_scope_suggestion(llm_adapter) -> str:
-    """Genera la variante semántica usando el LLM. '' si falla o no disponible."""
+
+def _generate_scope_suggestion(
+    llm_adapter,
+    question: str = "",
+    history: Optional[List[dict]] = None,
+    intent_info: Optional[dict] = None,
+) -> str:
+    """Genera la variante semántica usando el LLM. '' si falla o no disponible.
+
+    Recibe el mismo contexto que el nodo `fallback` —pregunta, historial y
+    entidades detectadas— para que el rechazo pueda apoyarse en lo que ya se
+    venía conversando en vez de ser un texto genérico. Antes solo se enviaba
+    "Genera la sugerencia ahora.", así que el mensaje no podía adaptarse a nada
+    y salía idéntico para todos los usuarios.
+    """
     if llm_adapter is None:
         return ""
     chat = getattr(llm_adapter, "_chat", None)
     if chat is None or _ScopeSystemMessage is None or _ScopeHumanMessage is None:
         return ""
     try:
+        pregunta = _ensure_text(question).strip()
+        partes: List[str] = []
+        if pregunta:
+            partes.append(f"El usuario preguntó: «{pregunta}».")
+
+        # Últimos turnos: permiten retomar el hilo ("seguíamos con el PIB de 2024").
+        if history:
+            try:
+                previos = [
+                    f"{h.get('role')}: {_ensure_text(h.get('content'))[:160]}"
+                    for h in list(history)[-4:]
+                    if h.get("content")
+                ]
+                if previos:
+                    partes.append("Contexto reciente de la conversación:\n" + "\n".join(previos))
+            except Exception:
+                pass
+
+        # Entidades ya detectadas: si el usuario venía hablando de una región o
+        # actividad, la invitación puede ofrecerle ese mismo corte.
+        try:
+            normalizadas = (intent_info or {}).get("normalized") or {}
+            utiles = {
+                k: v for k, v in normalizadas.items()
+                if v and k in ("indicator", "activity", "region", "investment", "period")
+            }
+            if utiles:
+                partes.append(f"Entidades detectadas en la consulta: {utiles}.")
+        except Exception:
+            pass
+
+        partes.append(
+            "Redacta la invitación siguiendo las reglas. Puedes aludir en términos "
+            "generales al tema consultado para explicar que no forma parte de las "
+            "series que manejas, pero NO lo respondas ni des cifras de otro dominio."
+        )
+        user_msg = "\n\n".join(partes) if pregunta else "Genera la sugerencia ahora."
+
         msgs = [
             _ScopeSystemMessage(content=_OUT_OF_SCOPE_SUGGESTION_SYSTEM_PROMPT),
-            _ScopeHumanMessage(content="Genera la sugerencia ahora."),
+            _ScopeHumanMessage(content=user_msg),
         ]
         # Una sola invocación (sin streaming) para latencia y simplicidad.
-        out = chat.invoke(msgs)
+        try:
+            out = chat.invoke(msgs, temperature=_SCOPE_SUGGESTION_TEMPERATURE)
+        except TypeError:
+            # Algunos wrappers no aceptan overrides por llamada.
+            out = chat.invoke(msgs)
         text = getattr(out, "content", None) or str(out)
         return _ensure_text(text)
     except Exception:
@@ -393,8 +569,14 @@ def make_scope_block_node(llm_adapter=None):
         first_chunk = OUT_OF_SCOPE_GUARDRAIL + "\n\n"
         _emit_stream_chunk(first_chunk, writer)
 
-        # 2. Generar variante o fallback.
-        raw_suggestion = _generate_scope_suggestion(llm_adapter)
+        # 2. Generar variante o fallback. Se pasa la pregunta para que el
+        #    rechazo pueda aludir al tema consultado en vez de ser genérico.
+        raw_suggestion = _generate_scope_suggestion(
+            llm_adapter,
+            question=_ensure_text(state.get("question", "")),
+            history=state.get("conversation_history") or [],
+            intent_info=state.get("intent_info"),
+        )
         suggestion = _sanitize_scope_suggestion(raw_suggestion)
         if not suggestion:
             suggestion = OUT_OF_SCOPE_FALLBACK_SUGGESTION
@@ -415,6 +597,7 @@ def make_scope_block_node(llm_adapter=None):
 __all__ = [
     "make_rag_node",
     "make_fallback_node",
+    "make_general_node",
     "make_scope_block_node",
     "OUT_OF_SCOPE_GUARDRAIL",
     "OUT_OF_SCOPE_FALLBACK_SUGGESTION",

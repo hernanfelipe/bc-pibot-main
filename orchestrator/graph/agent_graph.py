@@ -19,6 +19,8 @@ from .nodes import (
     make_classify_node,
     make_data_node,
     make_fallback_node,
+    make_general_node,
+    make_hybrid_node,
     make_ingest_node,
     make_intent_node,
     make_memory_node,
@@ -38,11 +40,12 @@ _MEMORY: Optional[Any] = None
 _RETRIEVER = None
 _RAG_LLM = None
 _FALLBACK_LLM = None
+_GENERAL_LLM = None
 _INTENT_STORE: Optional[IntentStoreBase] = None
 
 
 def _ensure_backends() -> None:
-    global _MEMORY, _RETRIEVER, _RAG_LLM, _FALLBACK_LLM, _INTENT_STORE
+    global _MEMORY, _RETRIEVER, _RAG_LLM, _FALLBACK_LLM, _GENERAL_LLM, _INTENT_STORE
     if _MEMORY is None:
         _MEMORY = _safe_memory_adapter()
     if _RETRIEVER is None:
@@ -51,6 +54,8 @@ def _ensure_backends() -> None:
         _RAG_LLM = _safe_llm(retriever=_RETRIEVER, mode="rag")
     if _FALLBACK_LLM is None:
         _FALLBACK_LLM = _safe_llm(retriever=None, mode="fallback")
+    if _GENERAL_LLM is None:
+        _GENERAL_LLM = _safe_llm(retriever=None, mode="general")
     if _INTENT_STORE is None:
         _INTENT_STORE = _safe_intent_store()
 
@@ -94,6 +99,11 @@ def fallback_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
     return node_fn(state, writer=writer)
 
 
+def general_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
+    node_fn = make_general_node(_GENERAL_LLM)
+    return node_fn(state, writer=writer)
+
+
 def scope_block_node(state: AgentState, *, writer: Optional[StreamWriter] = None):
     node_fn = make_scope_block_node(_FALLBACK_LLM)
     return node_fn(state, writer=writer)
@@ -106,12 +116,16 @@ def memory_node(state: AgentState) -> AgentState:
 
 def _route_from_router(state: AgentState) -> str:
     decision = str(state.get("route_decision") or "fallback").strip().lower()
-    if decision not in {"data", "rag", "fallback", "out_of_scope"}:
+    # "general" (R5) sólo llega con GENERAL_NODE_ENABLED; "greeting" sin el flag cae en fallback.
+    # "hybrid" sólo lo produce el clasificador híbrido (interruptor en /sync).
+    if decision not in {"data", "rag", "fallback", "out_of_scope", "general", "hybrid"}:
         return "fallback"
     return decision
 
 
 def build_graph():
+    from orchestrator.runtime import with_stage
+
     _ensure_backends()
     builder = StateGraph(AgentState)
 
@@ -127,17 +141,21 @@ def build_graph():
     rag = make_rag_node(_RAG_LLM)
     fallback = make_fallback_node(_FALLBACK_LLM)
     scope_block = make_scope_block_node(_FALLBACK_LLM)
+    general = make_general_node(_GENERAL_LLM)
     memory = make_memory_node(_MEMORY, _INTENT_STORE)
+    hybrid = make_hybrid_node(data, _RAG_LLM)
 
-    builder.add_node("ingest", ingest)
-    builder.add_node("classify", classify)
-    builder.add_node("intent", intent)
-    builder.add_node("router", router)
-    builder.add_node("data", data)
-    builder.add_node("rag", rag)
-    builder.add_node("fallback", fallback)
-    builder.add_node("scope_block", scope_block)
-    builder.add_node("memory", memory)
+    builder.add_node("ingest", with_stage("ingest", ingest))
+    builder.add_node("classify", with_stage("classify", classify))
+    builder.add_node("intent", with_stage("intent", intent))
+    builder.add_node("router", with_stage("router", router))
+    builder.add_node("data", with_stage("data", data))
+    builder.add_node("rag", with_stage("rag", rag))
+    builder.add_node("fallback", with_stage("fallback", fallback))
+    builder.add_node("scope_block", with_stage("scope_block", scope_block))
+    builder.add_node("general", with_stage("general", general))
+    builder.add_node("memory", with_stage("memory", memory))
+    builder.add_node("hybrid", with_stage("hybrid", hybrid))
 
     builder.add_edge(START, "ingest")
     builder.add_edge("ingest", "classify")
@@ -146,12 +164,15 @@ def build_graph():
     builder.add_conditional_edges(
         "router",
         _route_from_router,
-        {"data": "data", "rag": "rag", "fallback": "fallback", "out_of_scope": "scope_block"},
+        {"data": "data", "rag": "rag", "fallback": "fallback", "out_of_scope": "scope_block", "general": "general",
+         "hybrid": "hybrid"},
     )
     builder.add_edge("data", "memory")
     builder.add_edge("rag", "memory")
     builder.add_edge("fallback", "memory")
     builder.add_edge("scope_block", "memory")
+    builder.add_edge("general", "memory")
+    builder.add_edge("hybrid", "memory")
     builder.add_edge("memory", END)
 
     checkpointer = getattr(_MEMORY, "saver", None)

@@ -20,14 +20,36 @@ data:
   AZURE_OPENAI_EMBEDDINGS_DEPLOYMENT: "text-embedding-3-large"
   AZURE_OPENAI_API_VERSION: "2024-12-01-preview"
   BDE_TIMEOUT_SEC: "15"
-  BDE_USER: "joseeefcof@gmail.com"
-  BCCH_USER: "joseeefcof@gmail.com"
+  BDE_USER: "hernan.felipe.fc@gmail.com"
+  BCCH_USER: "hernan.felipe.fc@gmail.com"
   BDE_BASE_URL: "https://si3.bcentral.cl/SieteRestWS/SieteRestWS.ashx"
   USE_REDIS_CACHE: "true"
   REDIS_USER: "default"
   REQUIRE_PG_MEMORY: "true"
   PREDICT_URL: "http://pibert-api/predict"
   INGEST_ON_START: "0"
+  # Panel /sync (sync on-demand del data_store). La clave va en el secret (ADMIN_SYNC_PASS).
+  ADMIN_SYNC_USER: "adminpibot"
+  # 0 = /sync sin login (acceso directo; protegido por red/ingress). 1 = exige usuario y clave.
+  ADMIN_AUTH_ENABLED: "0"
+  SYNC_WORKERS: "3"
+  # Control de solicitudes a la API BDE (PLAN_SYNC_BDE): ritmo y presupuesto por ejecución y por día.
+  BDE_MAX_RPS: "3"
+  BDE_MAX_REQUESTS_RUN: "1200"
+  BDE_MAX_REQUESTS_DAY: "3000"
+  BDE_THROTTLE_RETRIES: "3"
+  BDE_COOLDOWN_S: "30"
+  # Modo mantención inicial; el panel /sync lo cambia y lo guarda en Redis.
+  MAINTENANCE_MODE: "0"
+  # Patrones eStudio: se encienden de a uno (kubectl rollout restart tras editar).
+  UI_EVENTS_ENABLED: "0"
+  CHART_TOOLS_ENABLED: "0"
+  INSPECT_VIEW_ENABLED: "0"
+  CONTEXT_WORKSPACE_ENABLED: "0"
+  GENERAL_NODE_ENABLED: "0"
+  ANALYSES_ENABLED: "0"
+  ANALYSES_MIN_SCORE: "0.5"
+  FORECAST_TOOLS_ENABLED: "0"
   SSL_VERIFY: "false"
   PG_FORCE_LOCALHOST: "0"
   

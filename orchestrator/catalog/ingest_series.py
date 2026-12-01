@@ -7,20 +7,27 @@ agrega por suma (M→T→A, T→A) y guarda un JSON legible por cuadro en output
 
 Uso:
     python ingest_series.py [--catalog catalog.json] [--output output]
+                            [--group imacec,pib,pib_regional,otros] [--freq M,T,A] [--workers 8]
+
+Sin --group/--freq hace la carga full. La descarga es paralela (SYNC_WORKERS)
+y cada serie se baja una sola vez aunque aparezca en varios cuadros.
 
 Requiere variables de entorno BDE_USER y BDE_PASS (o archivo .env).
 """
 
 import json
 import logging
+import os
 import re
 import math
+import time
 import unicodedata
 import argparse
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from dotenv import load_dotenv
 
@@ -160,9 +167,28 @@ def slugify(text: str) -> str:
 
 
 def rnd(v: Optional[float]) -> Optional[float]:
-    """Redondea a ROUND_DIGITS decimales, None-safe."""
+    """Redondea a ROUND_DIGITS, None-safe, preservando cifras significativas.
+
+    Para |v| >= 1 redondea a ROUND_DIGITS DECIMALES (comportamiento histórico).
+
+    Para |v| < 1 redondea a ROUND_DIGITS CIFRAS SIGNIFICATIVAS. Los niveles de
+    las series históricas de 1960 son diminutos (p.ej. FBCF 1960 =
+    0.000697655101201681 miles de millones de pesos): redondearlos a 6 decimales
+    los dejaba en 0.000698, y como las variaciones se derivan del valor ya
+    almacenado (ver ``parse_observations`` → ``compute_derived``), esa pérdida
+    de precisión desplazaba el yoy en ±0,1 pp respecto de la BDE
+    (FBCF 1961: 16,0 en vez de 16,1). Con cifras significativas el yoy coincide
+    exactamente con el cuadro publicado.
+
+    Valores >= 1 (la inmensa mayoría del catálogo) no cambian.
+    """
     if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
         return None
+    if v == 0:
+        return 0.0
+    if abs(v) < 1:
+        exponent = math.floor(math.log10(abs(v)))
+        return round(v, ROUND_DIGITS - exponent - 1)
     return round(v, ROUND_DIGITS)
 
 
@@ -789,101 +815,477 @@ def split_by_frequency(cuadro_json: dict) -> dict[str, dict]:
     return result
 
 
+
+# ---------------------------------------------------------------------------
+# Sync (full o segmentado) — usado por el CLI, el Dockerfile y el panel /sync
+# ---------------------------------------------------------------------------
+
+class _PrefetchedClient:
+    """Adaptador con la interfaz de BDEClient que sirve observaciones ya descargadas.
+
+    Permite reutilizar ``build_cuadro_output`` sin cambios: cada serie se baja
+    una sola vez (en paralelo) aunque aparezca en varios cuadros.
+    """
+
+    def __init__(self, obs_map: Dict[str, List[Dict]], errors: Dict[str, str]):
+        self._obs_map = obs_map
+        self._errors = errors
+
+    def fetch_series(self, series_id: str) -> List[Dict]:
+        if series_id in self._errors:
+            raise RuntimeError(self._errors[series_id])
+        return self._obs_map.get(series_id, [])
+
+
+def _write_atomic(out_path: Path, content: str) -> None:
+    """Escribe a un temporal oculto y lo reemplaza de forma atómica.
+
+    El data node lee ``*.json`` en cada consulta; el temporal (``.<name>.tmp``)
+    no calza con ese glob y ``os.replace`` evita lecturas de JSON a medio escribir.
+    """
+    tmp_path = out_path.with_name(f".{out_path.name}.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.replace(tmp_path, out_path)
+
+
+def _emit(on_progress: Optional[Callable[[Dict[str, Any]], None]], **event: Any) -> None:
+    if on_progress is None:
+        return
+    try:
+        on_progress(event)
+    except Exception:  # el callback nunca debe abortar la carga
+        logger.debug("on_progress callback failed", exc_info=True)
+
+
+def run_sync(
+    catalog_path: str,
+    output_dir: str,
+    *,
+    groups: Optional[List[str]] = None,
+    freqs: Optional[List[str]] = None,
+    workers: Optional[int] = None,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    client: Optional[Any] = None,
+    dry_run: bool = False,
+    rps: Optional[float] = None,
+    force_full: bool = False,
+    max_requests: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Sincroniza el data_store desde la API BDE (carga full o segmentada).
+
+    PLAN_SYNC_BDE: controla CUÁNTAS solicitudes se hacen y A QUÉ RITMO.
+      0. sonda : una serie por cuadro ya cargado; si coincide con lo cargado, el cuadro queda "sin cambios"
+         y no se piden sus demás series (``force_full`` desactiva la sonda).
+      Ritmo global ``rps`` (``BDE_MAX_RPS``), reintento con espera ante 403/429, presupuesto por ejecución
+      (``max_requests`` / ``BDE_MAX_REQUESTS_RUN``) y por día, y segunda pasada lenta para series bloqueadas.
+
+    Fases cronometradas:
+      1. fetch : descarga en paralelo cada serie única de los cuadros elegidos.
+      2. build : arma cada cuadro con ``build_cuadro_output`` (sin red).
+      3. write : escribe ``{slug}_{freq}.json`` de forma atómica.
+
+    Si a un cuadro le falla la descarga de una serie que SÍ está en su archivo
+    actual, el archivo se conserva (no se pisa con un cuadro con menos datos).
+    En otro caso (sin archivo previo, o serie que tampoco estaba) se escribe y
+    se marca "parcial".
+
+    Cada archivo se compara con el actual antes de reemplazarlo
+    (``sync_diff.diff_freq_payload``): el reporte trae ``diff`` por cuadro y
+    ``diff_resumen`` por grupo/frecuencia. Con ``dry_run`` se descarga y compara
+    pero no se escribe nada (validación desde el panel).
+
+    Args:
+        groups: claves de ``sync_groups.GROUPS``; vacío/None = todos (carga full).
+        freqs: frecuencias nativas ``M``/``T``/``A``; vacío/None = todas.
+        workers: threads de descarga (default env ``SYNC_WORKERS`` o 8).
+        on_progress: callback opcional que recibe dicts de progreso.
+        client: cliente con ``fetch_series`` (default ``BDEClient``); útil en tests.
+        dry_run: si es True no escribe archivos; solo reporta las diferencias.
+
+    Returns:
+        Reporte con conteos, tiempos por fase (ms) y detalle por cuadro.
+    """
+    from orchestrator.catalog.sync import diff_freq_payload, summarize_diffs
+    from orchestrator.catalog.sync import cuadro_group, select_cuadros
+
+    t_total = time.perf_counter()
+    workers = max(1, int(workers or os.getenv("SYNC_WORKERS", "8")))
+    output_p = Path(output_dir)
+    if not dry_run:
+        output_p.mkdir(parents=True, exist_ok=True)
+    timings: Dict[str, float] = {}
+
+    # ── catálogo ─────────────────────────────────────────────────────────
+    t0 = time.perf_counter()
+    catalog = load_catalog(str(catalog_path))
+    selected = select_cuadros(catalog, groups, freqs)
+    to_process: List[Tuple[str, Dict]] = []
+    skipped = 0
+    for cuadro_name, cuadro_data in selected.items():
+        skip, reason = should_skip_cuadro(cuadro_name, cuadro_data)
+        if skip:
+            logger.info(f"SKIP [{reason}]: {cuadro_name}")
+            skipped += 1
+            continue
+        to_process.append((cuadro_name, cuadro_data))
+
+    series_ids: List[str] = []
+    seen: set[str] = set()
+    n_series_refs = 0
+    for _name, data in to_process:
+        for s in data.get("series", []):
+            sid = s.get("id")
+            if not sid:
+                continue
+            n_series_refs += 1
+            if sid not in seen:
+                seen.add(sid)
+                series_ids.append(sid)
+    timings["catalog_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+    logger.info(
+        f"Sync: {len(to_process)} cuadros, {len(series_ids)} series únicas "
+        f"({n_series_refs} referencias), workers={workers}"
+    )
+
+    from orchestrator.api import bde_client as bde_control
+
+    run = bde_control.start_run(rps=rps, run_max=max_requests)
+    fetch_client = client or BDEClient()
+    obs_map: Dict[str, List[Dict]] = {}
+    errors: Dict[str, str] = {}
+
+    def _fetch(sid: str, kind: str) -> None:
+        try:
+            try:
+                obs_map[sid] = fetch_client.fetch_series(sid, kind=kind) or []
+            except TypeError:   # clientes simulados sin 'kind'
+                obs_map[sid] = fetch_client.fetch_series(sid) or []
+            errors.pop(sid, None)
+        except Exception as e:  # noqa: BLE001
+            errors[sid] = bde_control.mask(str(e))[:300]
+            logger.error(f"  Error fetching {sid}: {errors[sid]}")
+
+    # ── fase 0: sonda por cuadro (una serie) para no descargar lo que no cambió ──
+    t0 = time.perf_counter()
+    unchanged: set[str] = set()
+    probes: Dict[str, str] = {}
+    if not force_full:
+        for name, data in to_process:
+            ids = [s.get("id") for s in data.get("series", []) if s.get("id")]
+            if ids and _load_existing(output_p, slugify(name)):
+                probes[name] = ids[0]
+    if probes:
+        probe_ids = sorted(set(probes.values()))
+        _emit(on_progress, phase="sonda", done=0, total=len(probe_ids))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_fetch, sid, "sonda"): sid for sid in probe_ids}
+            for done, fut in enumerate(as_completed(futures), start=1):
+                fut.result()
+                _emit(on_progress, phase="sonda", done=done, total=len(probe_ids), current=futures[fut],
+                      errors=len(errors))
+        prefetched_probe = _PrefetchedClient(obs_map, errors)
+        for name, data in to_process:
+            sid = probes.get(name)
+            if not sid or sid in errors:
+                continue
+            if _probe_unchanged(name, data, sid, prefetched_probe, _load_existing(output_p, slugify(name))):
+                unchanged.add(name)
+    timings["probe_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    # Series a descargar: las de los cuadros que cambiaron (o sin archivo), sin repetir las ya pedidas.
+    needed: List[str] = []
+    seen_needed: set[str] = set()
+    for name, data in to_process:
+        if name in unchanged:
+            continue
+        for s_ in data.get("series", []):
+            sid = s_.get("id")
+            if sid and sid not in seen_needed and sid not in obs_map:
+                seen_needed.add(sid)
+                needed.append(sid)
+    avoided = max(0, len(series_ids) - len(needed) - len(set(probes.values())))
+
+    # Presupuesto: si lo mínimo necesario no cabe, no se empieza a descargar.
+    if needed and len(needed) > min(run.budget.remaining_run(), run.budget.remaining_day()):
+        logger.warning("Presupuesto insuficiente: %d series necesarias, quedan %d en la ejecución / %d hoy",
+                       len(needed), run.budget.remaining_run(), run.budget.remaining_day())
+
+    # ── fase 1: fetch paralelo (sólo lo necesario) ──────────────────────
+    t0 = time.perf_counter()
+    _emit(on_progress, phase="fetch", done=0, total=len(needed))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_fetch, sid, "descarga"): sid for sid in needed}
+        for done, fut in enumerate(as_completed(futures), start=1):
+            fut.result()
+            _emit(on_progress, phase="fetch", done=done, total=len(needed),
+                  current=futures[fut], errors=len(errors))
+    timings["fetch_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    # ── fase 1b: segunda pasada lenta para series bloqueadas o con timeout ──
+    t0 = time.perf_counter()
+    retry_ids = [sid for sid, msg in errors.items() if bde_control.classify_error(msg) in ("bloqueo", "timeout")]
+    if retry_ids:
+        cooldown = float(os.getenv("BDE_COOLDOWN_S", "30"))
+        _emit(on_progress, phase="reintento", done=0, total=len(retry_ids))
+        time.sleep(cooldown)
+        run.limiter.rps = min(run.limiter.rps or 1.0, 1.0) if run.limiter.rps else 0.0
+        for done, sid in enumerate(sorted(retry_ids), start=1):
+            if bde_control.classify_error(errors.get(sid, "")) == "presupuesto":
+                break
+            _fetch(sid, "reintento")
+            _emit(on_progress, phase="reintento", done=done, total=len(retry_ids), current=sid, errors=len(errors))
+    timings["retry_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    # ── fases 2 y 3: build + write por cuadro ────────────────────────────
+    prefetched = _PrefetchedClient(obs_map, errors)
+    encoder = CompactJSONEncoder(indent=2, ensure_ascii=False)
+    build_ms_total = 0.0
+    write_ms_total = 0.0
+    cuadros_report: List[Dict[str, Any]] = []
+    files_written = 0
+    _emit(on_progress, phase="build", done=0, total=len(to_process))
+    for idx, (cuadro_name, cuadro_data) in enumerate(to_process, start=1):
+        slug = slugify(cuadro_name)
+        cuadro_ids = [s.get("id") for s in cuadro_data.get("series", []) if s.get("id")]
+        failed = sorted({sid for sid in cuadro_ids if sid in errors})
+        existing = _load_existing(output_p, slug)
+        # Solo se conserva el archivo si la escritura PERDERÍA datos: alguna serie
+        # fallida está en el archivo actual. Series que la API BDE nunca entrega
+        # (error permanente) no deben congelar el cuadro para siempre.
+        would_lose = sorted(set(failed) & _series_ids_in(existing.values())) if failed else []
+
+        entry: Dict[str, Any] = {
+            "cuadro": cuadro_name,
+            "slug": slug,
+            "group": cuadro_group(cuadro_data),
+            "source_url": cuadro_data.get("source_url", ""),
+            "series": len(cuadro_ids),
+            "series_error": len(failed),
+            "series_error_ids": failed,
+            "files": [],
+            "diff": {},
+            "build_ms": 0.0,
+            "write_ms": 0.0,
+        }
+
+        if cuadro_name in unchanged:
+            entry["status"] = "sin_cambios"
+            entry["series_error"] = 0
+            entry["series_error_ids"] = []
+            for freq in sorted(existing):
+                entry["diff"][freq] = diff_freq_payload(existing[freq], existing[freq], freq)
+        elif failed and all(bde_control.classify_error(errors.get(sid, "")) == "presupuesto" for sid in failed):
+            entry["status"] = "pendiente_presupuesto"
+            logger.warning(f"PENDIENTE {slug}: presupuesto de solicitudes agotado; no se toca el archivo")
+        elif would_lose:
+            entry["status"] = "conservaria" if dry_run else "conservado"
+            logger.warning(
+                f"KEEP {slug}: {len(would_lose)} serie(s) fallidas que sí están en el archivo actual; "
+                "se conserva el archivo"
+            )
+        else:
+            tb = time.perf_counter()
+            logger.info(f"PROCESSING: {cuadro_name}")
+            cuadro_json = build_cuadro_output(cuadro_name, cuadro_data, prefetched)
+            freq_splits = split_by_frequency(cuadro_json)
+            entry["build_ms"] = round((time.perf_counter() - tb) * 1000.0, 1)
+
+            for freq in sorted(set(freq_splits) | set(existing)):
+                entry["diff"][freq] = diff_freq_payload(existing.get(freq), freq_splits.get(freq), freq)
+
+            tw = time.perf_counter()
+            for freq, freq_json in freq_splits.items():
+                out_path = output_p / f"{slug}_{freq}.json"
+                if not dry_run:
+                    _write_atomic(out_path, encoder.encode(freq_json) + "\n")
+                entry["files"].append(out_path.name)
+            entry["write_ms"] = round((time.perf_counter() - tw) * 1000.0, 1)
+            freqs_txt = ", ".join(sorted(freq_splits.keys()))
+            if dry_run:
+                entry["status"] = "validado"
+                logger.info(f"  -> Validado {slug}_[{freqs_txt}].json (sin escribir)")
+            else:
+                files_written += len(freq_splits)
+                entry["status"] = "parcial" if failed else "escrito"
+                logger.info(f"  -> Saved {slug}_[{freqs_txt}].json ({len(cuadro_json['series'])} series)")
+
+        build_ms_total += entry["build_ms"]
+        write_ms_total += entry["write_ms"]
+        cuadros_report.append(entry)
+        _emit(on_progress, phase="build", done=idx, total=len(to_process), current=cuadro_name)
+
+    timings["build_ms"] = round(build_ms_total, 1)
+    timings["write_ms"] = round(write_ms_total, 1)
+    timings["total_ms"] = round((time.perf_counter() - t_total) * 1000.0, 1)
+
+    status_count: Dict[str, int] = defaultdict(int)
+    for c in cuadros_report:
+        status_count[c["status"]] += 1
+
+    control = bde_control.end_run() or {}
+    resumen_err: Dict[str, int] = defaultdict(int)
+    for msg in errors.values():
+        resumen_err[bde_control.classify_error(msg)] += 1
+    conservados_motivo: Dict[str, int] = defaultdict(int)
+    for c in cuadros_report:
+        if c["status"] in ("conservado", "conservaria"):
+            kinds = {bde_control.classify_error(errors.get(sid, "")) for sid in c["series_error_ids"]}
+            conservados_motivo["bloqueo" if "bloqueo" in kinds or "timeout" in kinds else
+                               "serie_inexistente" if "serie_inexistente" in kinds else "otro"] += 1
+    report = {
+        "dry_run": dry_run,
+        "force_full": force_full,
+        "solicitudes": {**control, "sondas": len(set(probes.values())), "series_necesarias": len(needed),
+                        "evitadas_por_sonda": avoided},
+        "cuadros_sin_cambios": len(unchanged),
+        "cuadros_pendientes_presupuesto": status_count["pendiente_presupuesto"],
+        "conservados_por_motivo": dict(conservados_motivo),
+        "errores_resumen": [
+            {"tipo": k, "titulo": bde_control.ERROR_LABELS[k][0], "recomendacion": bde_control.ERROR_LABELS[k][1],
+             "series": n} for k, n in sorted(resumen_err.items(), key=lambda kv: -kv[1])],
+        "groups": sorted(groups) if groups else [],
+        "freqs": sorted(freqs) if freqs else [],
+        "workers": workers,
+        "cuadros_total": len(to_process),
+        "cuadros_escritos": status_count["escrito"],
+        "cuadros_parciales": status_count["parcial"],
+        "cuadros_conservados": status_count["conservado"] + status_count["conservaria"],
+        "cuadros_validados": status_count["validado"],
+        "cuadros_omitidos": skipped,
+        "series_unicas": len(series_ids),
+        "series_referencias": n_series_refs,
+        "series_ok": len(series_ids) - len(errors),
+        "series_descargadas": len(obs_map),
+        "series_error": len(errors),
+        "archivos_escritos": files_written,
+        "diff_resumen": summarize_diffs(cuadros_report),
+        "timings_ms": timings,
+        "cuadros": cuadros_report,
+        "errores": [{"series_id": k, "error": v} for k, v in sorted(errors.items())][:200],
+    }
+    logger.info(
+        "Done. Escritos: %d, Parciales: %d, Conservados: %d, Omitidos: %d, "
+        "Series error: %d, Tiempos(ms): %s",
+        report["cuadros_escritos"], report["cuadros_parciales"], report["cuadros_conservados"],
+        skipped, len(errors), timings,
+    )
+    return report
+
+
+def _probe_unchanged(cuadro_name: str, cuadro_data: Dict, sid: str, client: Any,
+                     existing: Dict[str, Dict[str, Any]]) -> bool:
+    """¿La serie sonda del cuadro trae exactamente lo cargado (en todas sus frecuencias)?
+
+    Arma el cuadro sólo con esa serie (mismo cálculo que la carga) y lo compara con el archivo actual
+    restringido a esa serie. Cualquier período nuevo, revisado o perdido → el cuadro se descarga completo.
+    """
+    from orchestrator.catalog.sync import diff_freq_payload
+
+    if not existing:
+        return False
+    # Series del catálogo que el archivo actual no tiene (nuevas, código corregido o que fallaban antes):
+    # el cuadro se descarga completo. Sin esto la sonda las ocultaba como "sin cambios".
+    stored = {str(x.get("series_id")) for payload in existing.values() for x in (payload.get("series") or [])}
+    wanted = {str(x.get("id")) for x in cuadro_data.get("series", []) if x.get("id")}
+    if wanted - stored:
+        logger.info("[SYNC] %s: %d series del catálogo no están en el archivo; se descarga el cuadro",
+                    cuadro_name[:60], len(wanted - stored))
+        return False
+    try:
+        only = dict(cuadro_data)
+        only["series"] = [s for s in cuadro_data.get("series", []) if s.get("id") == sid][:1]
+        built = split_by_frequency(build_cuadro_output(cuadro_name, only, client))
+    except Exception:  # noqa: BLE001
+        return False
+    if not built:
+        return False
+    for freq in set(built) | set(existing):
+        old = existing.get(freq)
+        if old is None or freq not in built:
+            return False
+        old_one = dict(old)
+        old_one["series"] = [s for s in old.get("series", []) if s.get("series_id") == sid]
+        if not old_one["series"]:
+            return False
+        if diff_freq_payload(old_one, built[freq], freq).get("estado") != "sin_cambios":
+            return False
+    return True
+
+
+def _load_existing(output_p: Path, slug: str) -> Dict[str, Dict[str, Any]]:
+    """Archivos actuales del cuadro, ``{freq: payload}``. Los ilegibles se omiten."""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not output_p.is_dir():
+        return out
+    for fp in sorted(output_p.glob(f"{glob_escape(slug)}_[MTA].json")):
+        try:
+            with open(fp, "r", encoding="utf-8") as f:
+                out[fp.stem.rsplit("_", 1)[-1]] = json.load(f)
+        except Exception:
+            continue
+    return out
+
+
+def _series_ids_in(payloads: Iterable[Dict[str, Any]]) -> set[str]:
+    """IDs de series presentes en archivos de cuadro ya escritos."""
+    ids: set[str] = set()
+    for payload in payloads:
+        ids.update(s.get("series_id") for s in payload.get("series", []) if s.get("series_id"))
+    return ids
+
+
+def glob_escape(text: str) -> str:
+    """Escapa metacaracteres de glob (los slugs solo traen [a-z0-9_], por seguridad)."""
+    return re.sub(r"([\[\]*?])", r"[\1]", text)
+
+
 # ---------------------------------------------------------------------------
 # Programmatic entry point (called from main.py)
 # ---------------------------------------------------------------------------
 
 def run_ingest(catalog_path: str, output_dir: str) -> int:
     """Ejecuta el ingest completo. Retorna cantidad de cuadros procesados."""
-    catalog_p = Path(catalog_path)
-    output_p = Path(output_dir)
-    output_p.mkdir(parents=True, exist_ok=True)
-
-    client = BDEClient()
-
-    logger.info(f"Loading catalog from {catalog_p}")
-    catalog = load_catalog(str(catalog_p))
-    logger.info(f"Catalog has {len(catalog)} cuadros")
-
-    encoder = CompactJSONEncoder(indent=2, ensure_ascii=False)
-    processed = 0
-    skipped = 0
-
-    for cuadro_name, cuadro_data in catalog.items():
-        skip, reason = should_skip_cuadro(cuadro_name, cuadro_data)
-        if skip:
-            logger.info(f"SKIP [{reason}]: {cuadro_name}")
-            skipped += 1
-            continue
-
-        logger.info(f"PROCESSING: {cuadro_name}")
-        cuadro_json = build_cuadro_output(cuadro_name, cuadro_data, client)
-
-        slug = slugify(cuadro_name)
-        freq_splits = split_by_frequency(cuadro_json)
-        for freq, freq_json in freq_splits.items():
-            out_path = output_p / f"{slug}_{freq}.json"
-            with open(out_path, "w", encoding="utf-8") as f:
-                f.write(encoder.encode(freq_json))
-                f.write("\n")
-
-        freqs = ", ".join(sorted(freq_splits.keys()))
-        n_series = len(cuadro_json["series"])
-        logger.info(f"  -> Saved {slug}_[{freqs}].json ({n_series} series)")
-        processed += 1
-
-    logger.info(f"Done. Processed: {processed}, Skipped: {skipped}")
-    return processed
+    report = run_sync(catalog_path, output_dir)
+    return report["cuadros_escritos"] + report["cuadros_parciales"]
 
 
 # ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
 
+def _split_csv(values: Optional[List[str]]) -> List[str]:
+    out: List[str] = []
+    for v in values or []:
+        out.extend(x.strip() for x in v.split(",") if x.strip())
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description="Ingest series from BDE catalog and build cuadro JSONs")
     parser.add_argument("--catalog", default="catalog.json", help="Path to catalog.json")
     parser.add_argument("--output", default="output", help="Output directory")
+    parser.add_argument("--group", action="append",
+                        help="Grupo(s) a cargar: imacec, pib, pib_regional, otros (repetible o separado por comas). "
+                             "Sin este flag = carga full.")
+    parser.add_argument("--freq", action="append",
+                        help="Frecuencia(s) nativa(s): M, T, A (repetible o separado por comas).")
+    parser.add_argument("--workers", type=int, default=None,
+                        help="Descargas paralelas (default env SYNC_WORKERS o 8).")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Descarga y compara con el data_store actual sin escribir archivos.")
     args = parser.parse_args()
 
-    catalog_path = Path(args.catalog)
-    output_dir = Path(args.output)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    client = BDEClient()
-
-    logger.info(f"Loading catalog from {catalog_path}")
-    catalog = load_catalog(str(catalog_path))
-    logger.info(f"Catalog has {len(catalog)} cuadros")
-
-    encoder = CompactJSONEncoder(indent=2, ensure_ascii=False)
-    processed = 0
-    skipped = 0
-
-    for cuadro_name, cuadro_data in catalog.items():
-        skip, reason = should_skip_cuadro(cuadro_name, cuadro_data)
-        if skip:
-            logger.info(f"SKIP [{reason}]: {cuadro_name}")
-            skipped += 1
-            continue
-
-        logger.info(f"PROCESSING: {cuadro_name}")
-        cuadro_json = build_cuadro_output(cuadro_name, cuadro_data, client)
-
-        slug = slugify(cuadro_name)
-        freq_splits = split_by_frequency(cuadro_json)
-        for freq, freq_json in freq_splits.items():
-            out_path = output_dir / f"{slug}_{freq}.json"
-            with open(out_path, "w", encoding="utf-8") as f:
-                f.write(encoder.encode(freq_json))
-                f.write("\n")
-
-        freqs = ", ".join(sorted(freq_splits.keys()))
-        n_series = len(cuadro_json["series"])
-        logger.info(f"  -> Saved {slug}_[{freqs}].json ({n_series} series)")
-        processed += 1
-
-    logger.info(f"Done. Processed: {processed}, Skipped: {skipped}")
+    report = run_sync(
+        args.catalog,
+        args.output,
+        groups=_split_csv(args.group),
+        freqs=_split_csv(args.freq),
+        workers=args.workers,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps({k: v for k, v in report.items() if k not in ("cuadros", "errores")},
+                     ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

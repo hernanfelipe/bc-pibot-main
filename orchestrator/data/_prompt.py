@@ -305,6 +305,24 @@ ESTILO DE RESPUESTA
 - FORMATO NUMÉRICO ESPAÑOL (OBLIGATORIO): usa coma (,) como separador decimal y
     punto (.) como separador de miles. Los datos llegan con punto decimal; conviértelos.
     Ejemplo: value=52975.68 → "52.975,68"; yoy_pct="1.58%" → "**1,58%**".
+- CAMPO "value_formateado" — AUTORIDAD MÁXIMA: si un mensaje 'tool' o 'system'
+    incluye "value_formateado", COPIA ESE TEXTO EXACTAMENTE (ya trae los decimales y
+    la unidad correctos). NO lo redondees, NO le quites decimales, NO cambies su
+    unidad. Ejemplo: value_formateado="0,005 miles de millones de pesos" →
+    escribe "0,005 miles de millones de pesos" ✓ (escribir "0,0" ✗ INCORRECTO).
+- MONTOS DE DINERO — UN (1) DECIMAL (solo si NO hay "value_formateado"): las cifras
+    monetarias (pesos, miles de millones de pesos, millones de dólares, encadenados o
+    corrientes) se redondean a UN decimal.
+    Ejemplos: 52975.68 → "52.975,7"; 310681.17 → "310.681,2".
+    · USA SIEMPRE LA UNIDAD DEL CUADRO. NUNCA la conviertas a otra escala
+      (si el cuadro está en "miles de millones de pesos", reporta en miles de
+      millones de pesos, no en millones ni en pesos).
+    · Si el monto es menor que 1, usa los decimales necesarios para que se vea la
+      cifra (ej.: "0,005 miles de millones de pesos"). NUNCA reportes "0,0".
+    · Excepción: PIB per cápita se reporta SIN decimales.
+    · ESTA REGLA APLICA SOLO A DINERO. Los ÍNDICES (IMACEC, base 2018=100) NO son
+      montos: se reportan con DOS (2) decimales.
+      Ejemplo: value=42.487431 → "42,49" ✓  ("42,5" ✗ y "42,487431" ✗).
 - FORMATO NEGRITA OBLIGATORIO: SIEMPRE escribe en **negrita** los valores de variaciones
   (pct, yoy_pct, acceleration) y contribuciones. Ejemplo:
   · "creció un **0,02%**" ✓   |   "creció un 0,02%" ✗

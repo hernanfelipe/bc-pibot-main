@@ -16,11 +16,11 @@ from typing import Any, Dict
 
 import pytest
 
-from orchestrator.data.response import (
+from orchestrator.data._instructions import (
     _build_historical_pib_yoy_instruction,
-    _build_level_prefetch_messages,
     _is_historical_pib_range,
 )
+from orchestrator.data._prefetch import _build_level_prefetch_messages
 
 # ---------------------------------------------------------------------------
 # Observaciones mínimas para tests de prefetch

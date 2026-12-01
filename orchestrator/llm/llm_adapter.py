@@ -31,7 +31,7 @@ except Exception:
 
 # Tipos y prompts inline
 from typing import Literal
-GuardrailMode = Literal["rag", "fallback"]
+GuardrailMode = Literal["rag", "fallback", "general"]
 
 
 def _chunk_logs_enabled() -> bool:
@@ -59,14 +59,29 @@ def _safe_no_evidence_reply() -> str:
     )
 
 
+# Copia del regex de ``Rule06_Calendario.INTENT_RE``: mantener ambas en sync.
+# El lookbehind ``(?<!desde\s)`` marca la frontera con Rule19 (historia de
+# publicación): "desde cuándo se publica el PIB" pide el año de inicio, no la
+# próxima fecha, y no debe inyectar el calendario de publicaciones.
 _CALENDAR_KEYWORDS = re.compile(
     r"\bcalendario\b|"
-    r"cu[aá]ndo\s+se\s+publica|"
+    r"(?<!desde\s)cu[aá]ndo\s+se\s+publica|"
     r"cu[aá]ndo\s+sale|"
     r"cu[aá]ndo\s+publican|"
     r"pr[oó]xim[oa]\s+publicaci[oó]n|"
     r"fecha.*publicaci[oó]n|"
     r"pr[oó]xim[oa]\s+(imacec|pib|cuentas\s+nacionales)",
+    re.IGNORECASE,
+)
+
+# El EFECTO calendario (días hábiles, feriados móviles, año bisiesto) es un
+# fenómeno estadístico de las series, NO el calendario de publicaciones. Como
+# _CALENDAR_KEYWORDS matchea la palabra suelta "calendario", sin esta exclusión
+# una pregunta metodológica ("¿qué es el efecto calendario?") inyectaba las
+# fechas de publicación 2026 en el system prompt y anteponía el enlace del
+# calendario como PRIMERA fuente, desplazando a la fuente metodológica real.
+_CALENDAR_EFFECT_RE = re.compile(
+    r"\befectos?\s+(?:de\s+|del\s+)?calendario\b",
     re.IGNORECASE,
 )
 
@@ -110,22 +125,37 @@ def _build_calendar_text() -> str:
     """Construye el texto del calendario incluyendo solo fechas estrictamente futuras."""
     today = _date.today()
     lines: List[str] = [
-        "\n\nCALENDARIO DE PUBLICACIONES ESTADÍSTICAS 2026 (Cuentas Nacionales):\n",
+        "\n\nCALENDARIO DE PUBLICACIONES ESTADÍSTICAS (fechas futuras registradas):\n",
         f"Fuente oficial: {CALENDAR_LINK_MD}\n",
     ]
-    for section, entries in _CALENDAR_2026_ENTRIES.items():
-        future = [
-            (d, label) for d, label in entries
-            if _date(int(d[6:]), int(d[3:5]), int(d[:2])) > today
-        ]
+    # Calendario administrado desde /sync (JSON); si no existe, la lista fija histórica.
+    try:
+        from orchestrator.calendar import PUBLICACIONES, upcoming
+
+        grouped: Dict[str, List[tuple]] = {}
+        for row in upcoming(today=today):
+            d = row["fecha_publicacion"]
+            grouped.setdefault(PUBLICACIONES.get(row["publicacion"], row["publicacion"]), []).append(
+                (f"{d[8:10]}-{d[5:7]}-{d[:4]}", row["titulo"]))
+    except Exception:  # noqa: BLE001
+        grouped = {
+            section: [(d, label) for d, label in entries
+                      if _date(int(d[6:]), int(d[3:5]), int(d[:2])) > today]
+            for section, entries in _CALENDAR_2026_ENTRIES.items()
+        }
+    for section, future in grouped.items():
         if future:
             lines.append(f"\n{section}:\n")
             for d, label in future:
                 lines.append(f"- {d}: {label}\n")
+    if not any(grouped.values()):
+        lines.append("\n(No hay fechas futuras registradas en el calendario.)\n")
     lines += [
-        "\nUsa EXCLUSIVAMENTE estas fechas para responder cuándo se publica el próximo indicador.\n",
+        "\nUsa EXCLUSIVAMENTE estas fechas para responder cuándo se publica el próximo indicador. Si la "
+        "publicación consultada (por ejemplo el IPoM) no aparece en esta lista, dilo explícitamente y NO "
+        "respondas con las fechas de otra publicación.\n",
         "Escribe una respuesta natural y conversacional: comienza con una frase introductoria "
-        "(por ejemplo: \"El calendario de publicaciones del IMACEC para 2026 es:\") y a continuación lista las fechas.\n",
+        "(por ejemplo: \"Las próximas publicaciones del IMACEC son:\") y a continuación lista las fechas.\n",
         "IMPORTANTE: NO incluyas ningún enlace markdown [Calendario...](...) ni URLs en el cuerpo de la respuesta.\n",
         "NO escribas frases como 'puedes revisar el calendario aquí', 'ver el calendario completo', "
         "'más información en el enlace' o similares. El enlace oficial al calendario se agrega automáticamente "
@@ -137,8 +167,34 @@ def _build_calendar_text() -> str:
 
 
 def _is_calendar_question(question: str) -> bool:
-    """Detect if the user is asking about publication dates / calendar."""
+    """Detect if the user is asking about publication dates / calendar.
+
+    El "efecto calendario" queda EXCLUIDO: es una consulta metodológica sobre
+    días hábiles, feriados y año bisiesto, no sobre fechas de publicación.
+    """
+    if _CALENDAR_EFFECT_RE.search(question or ""):
+        return False
     return bool(_CALENDAR_KEYWORDS.search(question))
+
+
+# R5 — nodo general: preguntas fuera de PIB/IMACEC (saludos, temas generales,
+# otros indicadores, personas) reciben una respuesta natural, sin cifras inventadas.
+GENERAL_MODE_PROMPT = """Eres PIBot, el asistente económico del Banco Central de Chile. Respondes SIEMPRE en español, de forma natural, cordial y breve (máximo 4 oraciones o una lista corta).
+
+La pregunta del usuario está fuera de lo que PIBot consulta con datos oficiales (PIB e IMACEC). Responde igual de manera útil y conversacional:
+- Si es un saludo, agradecimiento o charla, responde con naturalidad y ofrece ayuda.
+- Si pregunta qué puedes hacer, explica que consultas el PIB (nacional, regional, por actividad, per cápita) y el IMACEC con datos oficiales de la Base de Datos Estadísticos del Banco Central de Chile, que puedes graficar series, compararlas y explicar su metodología.
+- Si es un tema general o conceptual (por ejemplo, qué es la inflación o la política monetaria), da una explicación breve y didáctica.
+- Si pide cifras de otros indicadores (dólar, UF, IPC, TPM, desempleo, etc.), NO entregues valores ni fechas: explica brevemente qué es el indicador, di explícitamente que PIBot no está entrenado para entregar el valor de ese indicador (sólo PIB e IMACEC) e indica que el dato oficial está en la Base de Datos Estadísticos (https://si3.bcentral.cl/Siete/) o en Indicadores diarios (https://si3.bcentral.cl/Indicadoressiete/secure/Indicadoresdiarios.aspx).
+- Si en el turno anterior se habló de uno de esos indicadores y ahora pide "el valor", "dámelo" o "cuánto está", se refiere a ese mismo indicador: repite que PIBot no está entrenado para entregar su valor y dónde encontrarlo. NUNCA respondas con cifras del PIB o del IMACEC en ese caso.
+- Si pregunta por personas o autoridades, responde sólo con información pública general y sin opiniones ni juicios.
+
+REGLAS:
+- No inventes cifras, fechas ni citas. Si no sabes algo, dilo.
+- No emitas opiniones sobre decisiones de política monetaria, autoridades ni proyecciones.
+- No digas que la pregunta está fuera de alcance ni uses frases de rechazo; responde con naturalidad.
+- No ofrezcas consultar, graficar ni comparar indicadores distintos del PIB y el IMACEC: PIBot no tiene esos datos.
+- Cuando tenga sentido, termina invitando a consultar el PIB o el IMACEC (por ejemplo: "¿Quieres ver cómo ha evolucionado el IMACEC este año?")."""
 
 
 def _build_system_prompt(mode: GuardrailMode = "rag") -> str:
@@ -163,6 +219,8 @@ Ayudas con consultas sobre indicadores económicos chilenos (IMACEC, PIB).
             " 'Si deseas más información', 'También te lo puedo explicar', o variantes similares."
             "\n- Responde directamente con la información disponible. No ofrezcas ampliar ni reformular."
         )
+    if mode == "general":
+        return GENERAL_MODE_PROMPT
     return base + "\n\nMODO FALLBACK: Responde basándote en tu conocimiento general sobre economía chilena."
 
 
@@ -197,9 +255,28 @@ def _first_non_empty_text(value: Any) -> str:
     return ""
 
 
+# Documentos que SÍ alimentan la respuesta pero NO se citan como fuente.
+#
+# La nota técnica del IMACEC (`imacec_metodologia` → Imacec.pdf) es documentación
+# interna de la serie; para consultas conceptuales la referencia pública correcta
+# es "Cuentas Nacionales - Métodos y Fuentes de información" (`cuentas_ref18`).
+#
+# Sin esta lista la fuente mostrada depende del RANKING, y ambos documentos están
+# tan empatados que basta cambiar mayúsculas para invertirlo — verificado contra
+# el retriever real:
+#   "que es el imacec"  → doc_base, cuentas_ref18,      imacec_metodologia
+#   "Que es el IMACEC"  → doc_base, imacec_metodologia, cuentas_ref18
+# (doc_base gana siempre pero no tiene `link`, así que nunca es citable.)
+# Por eso recortar el footer a 1 fuente no bastaba: recorta por ranking.
+_NON_CITABLE_DOC_IDS = {"imacec_metodologia"}
+
+
 def _extract_doc_reference(doc: Any) -> Optional[Dict[str, str]]:
     metadata = getattr(doc, "metadata", None)
     if not isinstance(metadata, dict):
+        return None
+
+    if str(metadata.get("doc_id") or "").strip().lower() in _NON_CITABLE_DOC_IDS:
         return None
 
     link = _first_non_empty_text(
@@ -240,6 +317,25 @@ def _collect_doc_references(docs: Any, max_items: int = 3) -> List[Dict[str, str
     return references
 
 
+CONTRIBUTION_GUIDE = (
+    "\nARITMÉTICA DE CONTRIBUCIONES (aplícala si la pregunta combina aportes y tasas): la contribución de un "
+    "componente al crecimiento es aproximadamente su peso en el total por su propia variación (contribución ≈ peso × "
+    "variación). Por eso: 1) el cociente entre la contribución y el crecimiento total NO es el peso del componente "
+    "(0,8 pp de 2 % no significa que represente el 40 %); 2) las tasas de variación de distintos componentes NO se "
+    "restan ni se suman directamente (si el total crece 2 % y el no minero 3 %, no se deduce que minería cayó 1 %); "
+    "3) sin ponderaciones no se puede calcular exactamente el peso de un componente solo con tasas; si estimas, "
+    "explicita los supuestos; 4) para describir lo ocurrido en doce meses se usa la variación interanual, no la "
+    "variación desestacionalizada respecto al mes anterior. Corrige con amabilidad las premisas erróneas."
+)
+
+SIMPLE_REGISTER_GUIDE = (
+    "\nREGISTRO SIMPLE: el usuario pide una explicación para alguien sin conocimientos económicos. Usa frases "
+    "cortas, un ejemplo cotidiano y explica cada término técnico en una línea (por ejemplo, si mencionas los tres "
+    "enfoques del PIB, explica cada uno en lenguaje llano: lo que se produce, lo que se gasta y lo que se gana). "
+    "Puedes extenderte un poco más que de costumbre."
+)
+
+
 class LLMAdapter:
     """Chat generation adapter using LangChain (streaming when available)."""
 
@@ -259,6 +355,7 @@ class LLMAdapter:
         self._retriever = retriever
         self.mode: GuardrailMode = mode
         self._last_rag_sources: List[Dict[str, str]] = []
+        self._last_rag_docs: List[Any] = []
         self._rag_context_sufficient: bool = True
         self._rag_context_chars: int = 0
         self._rag_docs_count: int = 0
@@ -274,6 +371,10 @@ class LLMAdapter:
             except Exception:
                 self._chat = None
 
+    def get_last_rag_docs(self) -> List[Any]:
+        """Fragmentos recuperados en la última respuesta (para la traza y la cita por respaldo)."""
+        return list(self._last_rag_docs)
+
     def get_last_rag_sources(self) -> List[Dict[str, str]]:
         return [dict(item) for item in self._last_rag_sources if isinstance(item, dict)]
 
@@ -282,6 +383,7 @@ class LLMAdapter:
 
     def _build_messages(self, question: str, history: List[Dict[str, str]], intent_info: Optional[Dict[str, Any]]):
         self._last_rag_sources = []
+        self._last_rag_docs = []
         self._rag_context_sufficient = True
         self._rag_context_chars = 0
         self._rag_docs_count = 0
@@ -307,6 +409,12 @@ class LLMAdapter:
                 system_content += f" Datos conocidos del usuario: {facts_text}."
             except Exception:
                 pass
+        # Guía de aritmética de contribuciones (preguntas capciosas sobre aportes y tasas, PLAN_QA_V3 §5.5)
+        if self.mode == "rag":
+            system_content += CONTRIBUTION_GUIDE
+        # Registro "en simple" (clasificador híbrido, PLAN_QA_V3 §5.9)
+        if isinstance(intent_info, dict) and intent_info.get("registro") == "simple":
+            system_content += SIMPLE_REGISTER_GUIDE
         # Inject publication calendar when the question is about dates
         if _is_calendar_question(question):
             system_content += _build_calendar_text()
@@ -339,6 +447,13 @@ class LLMAdapter:
                 if season:
                     meta_filter["seasonality"] = season
 
+                # El efecto calendario cruza PIB e IMACEC y vive en documentos
+                # con topic 'seasonality' y 'pib'. Filtrar por un solo topic
+                # dejaría fuera el documento correcto según cómo se formule la
+                # pregunta ("...al IMACEC" ⇒ topic=imacec ⇒ 0 documentos útiles).
+                if _CALENDAR_EFFECT_RE.search(question or ""):
+                    meta_filter = {}
+
                 docs = []
                 if callable(getattr(self._retriever, "invoke", None)):
                     try:
@@ -359,6 +474,7 @@ class LLMAdapter:
                     pass
                 if docs:
                     self._last_rag_sources = _collect_doc_references(docs, max_items=3)
+                    self._last_rag_docs = list(docs)
                     context_chunks = []
                     max_chars = int(os.getenv("RAG_CONTEXT_MAX_CHARS", "8000"))
                     current = 0

@@ -63,6 +63,12 @@ class AgentState(TypedDict, total=False):
     metadata_key: Optional[str]
     series_fetch_args: Dict[str, Any]
     series_fetch_result: Dict[str, Any]
+    # Workspace de sesión (R3): cuadro y series activos del último turno de datos.
+    # {cuadro_file, cuadro_name, frequency, series_ids, period_start, period_end, source_url, last_spec}
+    workspace: Dict[str, Any]
+    # Clasificador híbrido (sólo con el modo activo desde /sync): {"result": estados del LLM,
+    # "route": ruta resuelta, "force_plot": bool, "latency": {...}}
+    hybrid: Dict[str, Any]
 
 
 def _emit_stream_chunk(chunk_text: str, writer: Optional[StreamWriter]) -> None:
@@ -81,6 +87,28 @@ def _emit_stream_chunk(chunk_text: str, writer: Optional[StreamWriter]) -> None:
         try:
             resolved_writer({"stream_chunks": chunk_text})
         except Exception:  # pragma: no cover - defensive logging only
+            pass
+
+
+def _emit_ui_event(event: Dict[str, Any], writer: Optional[StreamWriter]) -> None:
+    """Emite un evento UI estructurado (``tool``, ``chart``…) por el stream 'custom'.
+
+    ``backend/main.py`` lo traduce a un evento SSE ``{"type": event["type"], ...}``.
+    Nunca levanta excepciones.
+    """
+    if not isinstance(event, dict) or not event.get("type"):
+        return
+    resolved_writer: Optional[StreamWriter] = writer
+    if resolved_writer is None:
+        try:
+            runtime = get_runtime()
+            resolved_writer = getattr(runtime, "stream_writer", None)
+        except Exception:  # pragma: no cover - runtime may be unavailable
+            resolved_writer = None
+    if resolved_writer:
+        try:
+            resolved_writer({"ui_event": event})
+        except Exception:  # pragma: no cover - defensive
             pass
 
 
@@ -213,6 +241,7 @@ __all__ = [
     "IntentEnvelope",
     "EntityPayload",
     "_emit_stream_chunk",
+    "_emit_ui_event",
     "_ensure_list",
     "_ensure_text",
     "_yield_openai_stream_chunks",

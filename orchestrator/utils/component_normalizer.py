@@ -4,7 +4,31 @@ Convierte diferentes variaciones de escritura a formas estándar.
 """
 
 import re
+import unicodedata
 from difflib import SequenceMatcher
+
+# Palabras del PEDIDO (no del dominio) que el extractor de entidades a veces etiqueta como
+# actividad económica: "Grafica el IMACEC desde 2020" -> activity="Grafica". Una actividad
+# falsa activa el modo "actividad no disponible" (sin tools) y se hereda en turnos siguientes.
+_NON_ACTIVITY_RE = re.compile(r"(?:graf\w*|plot\w*|visualiz\w*|dibuj\w*|muestr\w*|mostr\w*)")
+
+
+def is_non_activity_word(value) -> bool:
+    """True si ``value`` es un verbo/sustantivo de pedido de gráfico, no una actividad económica."""
+    if not isinstance(value, str):
+        return False
+    text = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().strip().lower()
+    return bool(text) and _NON_ACTIVITY_RE.fullmatch(text) is not None
+
+
+def drop_non_activity_words(value):
+    """Quita de una actividad (texto o lista) las palabras de pedido. Retorna (valor_limpio, hubo_descartes)."""
+    if isinstance(value, list):
+        kept = [v for v in value if not is_non_activity_word(v)]
+        return kept, len(kept) != len(value)
+    if is_non_activity_word(value):
+        return None, True
+    return value, False
 
 
 class ComponentNormalizer:

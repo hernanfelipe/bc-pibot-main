@@ -32,7 +32,15 @@ def test_llm_adapter_collects_last_rag_sources_from_doc_metadata():
     assert sources[0]["link"] == "https://example.com/a"
 
 
-def test_rag_node_appends_footer_with_deduplicated_top2_sources():
+def test_rag_node_appends_footer_with_deduplicated_single_top_source():
+    """El footer cita UNA sola fuente: la primera (mayor similitud).
+
+    CAMBIO DE DECISIÓN DE NEGOCIO, no corrección de bug. Antes se citaban 2 y
+    la segunda añadía ruido: "qué es el IMACEC" respondía bien con Cuentas
+    Nacionales pero arrastraba además la nota técnica del IMACEC. El corte se
+    controla con `RAG_FOOTER_MAX_SOURCES` (default 1) en
+    `orchestrator/graph/nodes/llm.py`; el dedup y el formato no cambian.
+    """
     class _FakeAdapter:
         def stream(self, question, history=None, intent_info=None):
             yield "Respuesta metodológica base."
@@ -68,7 +76,7 @@ def test_rag_node_appends_footer_with_deduplicated_top2_sources():
     assert "Respuesta metodológica base." in output
     assert "Para mayor información, puedes consultar" in output
     assert "[Doc A](https://example.com/a)" in output
-    assert "[Doc B](https://example.com/b)" in output
+    assert "[Doc B](https://example.com/b)" not in output
     assert "[Doc C](https://example.com/c)" not in output
     assert "[Doc D](https://example.com/d)" not in output
     assert output.count("[Doc A](https://example.com/a)") == 1

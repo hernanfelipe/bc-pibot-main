@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -49,6 +50,12 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 # INFRAESTRUCTURA COMÚN
 # ============================================================================
+
+def _strip_accents(s: Any) -> str:
+    """Minúsculas sin tildes, para comparar nombres de lugares."""
+    text = unicodedata.normalize("NFKD", str(s or "").lower())
+    return "".join(ch for ch in text if not unicodedata.combining(ch))
+
 
 def _ensure_text(s: Any) -> str:
     return str(s or "")
@@ -118,6 +125,16 @@ class ResolvedEntities:
 
     price: Optional[str] = None
     hist: Optional[int] = None
+    # Origen del calc_mode: "workspace" cuando viene del turno anterior ("grafícame lo anterior").
+    # Las reglas de default no lo reemplazan (PLAN_GRAFICO_CONTINUIDAD).
+    calc_mode_origin: Optional[str] = None
+    # PLAN_MEDIDA_PAUTA: tipo de cálculo verificado del clasificador híbrido y si el híbrido está activo
+    # (con el híbrido apagado se mantiene el comportamiento previo).
+    tipo_calculo: Optional[str] = None
+    hybrid_active: bool = False
+    # PLAN_CORRECCIONES_QA_DIC: tipo de período verificado del clasificador (ultimo | puntual | rango_relativo |
+    # rango_explicito | primero). "ultimo" se resuelve contra el último dato publicado del cuadro.
+    periodo_tipo: Optional[str] = None
     historical_floor_instruction: Optional[str] = None
     question: Optional[str] = None
 
@@ -126,6 +143,12 @@ class ResolvedEntities:
 
     # BUG-B2: nota de alias de región ambiguo (se propaga a response.py)
     region_alias_note: Optional[str] = None     # "antartica_standalone" | None
+
+    # Nota de cobertura/redacción que response.py inyecta VERBATIM como mensaje
+    # 'system' (mismo mecanismo que historical_floor_instruction). La usa Rule20
+    # para advertir límites de cobertura (no hay PIB comunal, no hay velocidad
+    # regional) y para fijar la redacción del ahorro externo.
+    answer_note: Optional[str] = None
 
     applied_rules: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -458,23 +481,47 @@ class Rule05_FueraDeAlcance:
         re.IGNORECASE,
     )
 
-    # Blocklist textual: cualquier mención clara a tópicos fuera de
-    # PIB/IMACEC fuerza out-of-scope incluso si el clasificador
-    # devolvió indicator=imacec por defecto. Tiene PRECEDENCIA sobre
-    # la allowlist y sobre el follow-up macro: si el usuario pregunta
-    # explícitamente por dólar/paridades/tasa/persona, la respuesta
-    # debe ser scope_block.
-    BLOCKLIST_RE = re.compile(
+    # ---- Blocklist en DOS clases --------------------------------------
+    #
+    # Antes era una sola lista con precedencia absoluta, y eso producía falsos
+    # positivos: "cuáles fueron los PIB anuales cuando gobernó el presidente
+    # Boric" es una consulta de PIB en alcance, pero la palabra "presidente" la
+    # bloqueaba antes de que la allowlist llegara a evaluarse. Curiosamente
+    # "PIB durante el gobierno de Boric" sí funcionaba: el bloqueo dependía solo
+    # del sustantivo, no del sentido.
+
+    # DURA — otro dominio. El Banco publica estas series, pero NO en la base que
+    # atiende PIBot, así que no debe opinar sobre ellas. Bloquea SIEMPRE, incluso
+    # si la consulta también menciona PIB/IMACEC ("PIB con el dólar a 900").
+    BLOCKLIST_HARD_RE = re.compile(
         r"\b("
         r"paridad(?:es)?|"
         r"d[oó]lar(?:es)?|euro|yen|yuan|libra\s+esterlina|"
         r"peso\s+(?:chileno|argentino|colombiano|mexicano|uruguayo|peruano)|"
         r"tipos?\s+de\s+cambio|tcn|tcr|tcm|"
         r"tasa(?:s)?\s+(?:de\s+)?(?:inter[eé]s|pol[ií]tica|tpm)|tpm|"
-        r"inflaci[oó]n|ipc|ipom|ipsa|"
+        r"inflaci[oó]n|ipc|ipom|ipsa"
+        r")\b",
+        re.IGNORECASE,
+    )
+
+    # BLANDA — personas, cargos y sujeto gramatical. Bloquea solo si la consulta
+    # NO menciona PIB/IMACEC: cuando los menciona, la persona es una referencia
+    # contextual (un período de gobierno) o un giro del lenguaje ("quién es el
+    # sector que más aportó al PIB"), no el tema de la pregunta.
+    BLOCKLIST_PERSONA_RE = re.compile(
+        r"\b("
         r"presidenta?|presidente|vicepresidente|gerente|ministr[oa]|director(?:a)?|consejer[oa]|"
         r"qui[eé]n(?:es)?\s+(?:es|son|fue|fueron)|c[oó]mo\s+se\s+llama"
         r")\b",
+        re.IGNORECASE,
+    )
+
+    # Unión de ambas. Se conserva porque `ingest.py` la usa como señal puramente
+    # textual cuando el clasificador está caído, y porque hay alias públicos que
+    # la exportan.
+    BLOCKLIST_RE = re.compile(
+        f"(?:{BLOCKLIST_HARD_RE.pattern})|(?:{BLOCKLIST_PERSONA_RE.pattern})",
         re.IGNORECASE,
     )
 
@@ -492,13 +539,27 @@ class Rule05_FueraDeAlcance:
             return False
         if Rule06_Calendario.is_calendar_intent(q):
             return False
+        # Proyecciones (Rule22): SÍ están en alcance — se derivan al IPoM. Debe
+        # ir antes de la BLOCKLIST, que contiene 'ipom' e 'inflación' y tiene
+        # precedencia absoluta; sin esta exención "qué dice el IPoM" caería en
+        # scope_block con el guardrail genérico.
+        if Rule22_ProyeccionesIPoM.is_projection_intent(q):
+            return False
 
         norm = current_norm if isinstance(current_norm, dict) else {}
 
-        # Hard blocklist: precede a cualquier allowlist/follow-up para
+        # Blocklist DURA: precede a cualquier allowlist/follow-up para
         # neutralizar el sesgo del clasificador (que tiende a etiquetar
         # como IMACEC textos desconocidos como paridades, dólar, etc.).
-        if cls.BLOCKLIST_RE.search(q):
+        if cls.BLOCKLIST_HARD_RE.search(q):
+            return True
+
+        # Blocklist de PERSONA: solo bloquea si la consulta no menciona
+        # PIB/IMACEC. Si los menciona, la persona es contexto —el período de un
+        # gobierno, o un giro del lenguaje— y no el tema. Sin esta condición,
+        # "los PIB anuales cuando gobernó el presidente Boric" quedaba fuera de
+        # alcance pese a ser una consulta de PIB perfectamente atendible.
+        if cls.BLOCKLIST_PERSONA_RE.search(q) and not cls.ALLOWLIST_RE.search(q):
             return True
 
         if cls._has_macro_entity(norm):
@@ -567,9 +628,14 @@ class Rule06_Calendario:
     CAT = "CAT06"
 
     # ---- Regex --------------------------------------------------------
+    # FRONTERA CON Rule19 (historia de publicación): "desde cuándo se publica
+    # el PIB" pregunta por el AÑO DE INICIO, no por la próxima fecha. Sin el
+    # lookbehind ambas reglas reclaman la consulta y el ganador depende del
+    # orden de los cortocircuitos en make_rag_node — el mismo modo de fallo que
+    # ya rompió las consultas de calendario una vez.
     INTENT_RE = re.compile(
         r"\bcalendario\b|"
-        r"cu[aá]ndo\s+se\s+publica|"
+        r"(?<!desde\s)cu[aá]ndo\s+se\s+publica|"
         r"cu[aá]ndo\s+sale|"
         r"cu[aá]ndo\s+publican|"
         r"pr[oó]xim[oa]\s+publicaci[oó]n|"
@@ -668,6 +734,14 @@ class Rule09_NivelesNominales:
     def assign_price(cls, ent: ResolvedEntities) -> None:
         q = _ensure_text(ent.question).strip().lower()
 
+        # Contexto regional según los heads del clasificador (declarativo, sin
+        # regex sobre el texto). El PIB regional NO tiene cuadro nominal (solo
+        # encadenado), por lo que forzar price='co' dejaría la búsqueda sin match.
+        regional_ctx = (
+            str(ent.region_cls or "").strip().lower() in ("specific", "general")
+            or bool(str(ent.region_ent or "").strip())
+        )
+
         # Desambiguación anual: "crecimiento de la economía" con mención de
         # años (explícita o relativa) siempre debe resolver a PIB, no IMACEC.
         if cls.ECONOMY_GROWTH_RE.search(q) and cls.YEAR_WORD_RE.search(q):
@@ -702,6 +776,20 @@ class Rule09_NivelesNominales:
 
         # 2) Nominal / precios corrientes y consultas "PIB real".
         if cls.NOMINAL_RE.search(q) or cls.PIB_REAL_RE.search(q):
+            # PIB regional nominal no existe como cuadro → nivel de la serie
+            # regional (encadenada) con serie original (cbCalculo=NONE).
+            if regional_ctx and not cls.PIB_REAL_RE.search(q):
+                ent.price = "enc"
+                # 'original' gana sobre el default yoy, pero NO sobre señales de
+                # cálculo específicas ya resueltas (prev_period por desestacionali-
+                # zación, contribution, share).
+                if str(ent.calc_mode_cls or "").strip().lower() not in (
+                    "prev_period", "contribution", "share",
+                ):
+                    ent.calc_mode_cls = "original"
+                _trace(ent, cls.CAT, "assign_price",
+                       "price=enc + calc_mode=original (nominal regional sin cuadro nominal)")
+                return
             ent.price = "co"
             ent.price_ent = "co"
             if cls.PIB_REAL_RE.search(q):
@@ -721,8 +809,18 @@ class Rule09_NivelesNominales:
 
         # 3) Consulta de nivel explícita.
         if cls.LEVEL_RE.search(q):
-            ent.price = "co"
-            _trace(ent, cls.CAT, "assign_price", "price=co (default level query)")
+            # Regional: usar encadenado (no hay cuadro regional nominal).
+            ent.price = "enc" if regional_ctx else "co"
+            # NIVEL explícito → serie original (cbCalculo=NONE); gana sobre el
+            # default global yoy PERO respeta señales de cálculo específicas ya
+            # resueltas (prev_period por desestacionalización, contribution, share).
+            # Rule14 respeta 'original' cuando hay hint de nivel.
+            if str(ent.calc_mode_cls or "").strip().lower() not in (
+                "prev_period", "contribution", "share",
+            ):
+                ent.calc_mode_cls = "original"
+            _trace(ent, cls.CAT, "assign_price",
+                   f"price={ent.price} + calc_mode={ent.calc_mode_cls} (level query, regional={regional_ctx})")
             return
 
         # 4) Fallback general.
@@ -815,28 +913,14 @@ class Rule13_Historicos:
     IMACEC_FLOOR_YEAR = 1996
     HIST_FLAG_YEAR = 1996
 
-    # ---- Regex (BUG-A: detección de intención "primer dato histórico") --------
-    EARLIEST_RE = re.compile(
-        r"\bm[aá]s\s+antiguo\b"
-        r"|\bm[aá]s\s+viejo\b"
-        r"|\bprimer\s+(?:dato|valor|registro|publicacion|imacec|pib)\b"
-        r"|\bprimero\s+(?:disponible|publicado|registrado)\b"
-        r"|\bhistor\w+\s+disponible\s+m[aá]s\s+antiguo\b"
-        r"|\bdesde\s+cu[aá]ndo\b",
-        re.IGNORECASE,
-    )
-    # Guard: "primer trimestre" / "primera región" NO activan earliest
-    EARLIEST_GUARD_RE = re.compile(r"\btrimestre\b|\bregio\w*\b", re.IGNORECASE)
-
     # ---- LOGICA GENERAL ----------------------------------------------
     @classmethod
     def apply_floor(cls, ent: ResolvedEntities) -> None:
-        # BUG-A: detectar intent de dato más antiguo disponible
-        q = ent.question or ""
-        if cls.EARLIEST_RE.search(q) and not cls.EARLIEST_GUARD_RE.search(q):
+        if str(ent.req_form_cls or "").strip().lower() == "earliest":
             ent.date_direction = "earliest"
             _trace(ent, cls.CAT, "earliest_intent",
-                   "date_direction=earliest (primer dato histórico)")
+                   "date_direction=earliest (req_form_cls=earliest)")
+            cls._apply_earliest_defaults(ent)
             return
 
         indicator = str(ent.indicator_ent or "").strip().lower()
@@ -849,6 +933,75 @@ class Rule13_Historicos:
         cls._apply_pib_or_other(ent, indicator, period, ref_year)
 
     # ---- Methods ------------------------------------------------------
+    # Tabla de mapeo declarativa: freq_ent → (hist, price_default) para PIB earliest.
+    # Fuente de verdad: tabla de negocio ANALISIS_MODELO_SOLUCION.txt
+    _EARLIEST_PIB_DEFAULTS: Dict[str, Dict[str, Any]] = {
+        "a": {"hist": 1, "price": "co"},   # anual  · CCNN_HIST18_CORR · 1960 · corrientes
+        "q": {"hist": 0, "price": "enc"},  # trimestral · CCNN2018_P0_V2 · 1996 · encadenado
+        "m": {"hist": 0, "price": "enc"},  # mensual    · encadenado
+    }
+
+    # Frecuencia por defecto de PIB earliest cuando el usuario NO especifica una,
+    # según estacionalidad. No existe serie PIB anual desestacionalizada histórica:
+    # el PIB desestacionalizado solo se publica trimestral (referencia 2018).
+    _EARLIEST_PIB_DEFAULT_FREQ: Dict[bool, str] = {
+        False: "a",   # NSA → serie histórica anual (CCNN_HIST18_CORR, 1960)
+        True:  "q",   # SA  → trimestral referencia 2018 (CCNN2018_P0_V2)
+    }
+
+    @classmethod
+    def _apply_earliest_defaults(cls, ent: ResolvedEntities) -> None:
+        """Setea frecuencia, hist y price para consultas 'primer dato disponible'.
+
+        Respeta la frecuencia que el usuario especificó explícitamente
+        (trimestral → q, mensual → m). Si el usuario no especificó frecuencia,
+        aplica el default del indicador según estacionalidad:
+          - PIB NSA → anual (serie histórica 1960)
+          - PIB SA  → trimestral (no existe histórico anual desestacionalizado)
+          - IMACEC  → mensual
+
+        Tabla de mapeo (indicator + seasonality + freq_ent → cuadro):
+          pib NSA + freq=None/"a" → hist=1, price=co  → CCNN_HIST18_CORR (anual 1960)
+          pib     + freq="q"      → hist=0, price=enc → CCNN2018_P0_V2   (trimestral 1996)
+          pib SA  + freq=None     → hist=0, price=enc → CCNN2018_P0_V2   (trimestral, desest.)
+          imacec                  → sin hist           → cuadro IMACEC según seasonality_ent
+        """
+        indicator = str(ent.indicator_ent or "").strip().lower()
+        # Mapa lógico del PIB histórico (PLAN_CORRECCIONES_QA_DIC A8): el primer dato desestacionalizado se informa
+        # como variación respecto al período anterior, salvo que se haya pedido otro cálculo.
+        if str(ent.seasonality_ent or "").strip().lower() == "sa" \
+                and str(ent.calc_mode_cls or "").strip().lower() in ("", "original", "none"):
+            ent.calc_mode_cls = "prev_period"
+            _trace(ent, cls.CAT, "earliest_sa_prev_period", "seasonality=sa → calc_mode=prev_period")
+
+        if indicator == "pib":
+            is_sa = str(ent.seasonality_ent or "").strip().lower() == "sa"
+            freq = str(ent.frequency_ent or "").strip().lower()
+
+            # Si el usuario no pidió frecuencia válida, usar el default por estacionalidad.
+            if freq not in cls._EARLIEST_PIB_DEFAULTS:
+                freq = cls._EARLIEST_PIB_DEFAULT_FREQ[is_sa]
+
+            # No existe PIB anual desestacionalizado histórico: si quedó "a" + SA,
+            # subir a trimestral (única frecuencia con serie desestacionalizada).
+            if is_sa and freq == "a":
+                freq = "q"
+
+            row = cls._EARLIEST_PIB_DEFAULTS[freq]
+            ent.frequency_ent = freq
+            ent.hist = row["hist"]
+            if not ent.price_ent:
+                ent.price = row["price"]
+            _trace(ent, cls.CAT, "earliest_pib_defaults",
+                   f"freq={ent.frequency_ent} sa={is_sa} hist={ent.hist} price={ent.price}")
+
+        elif indicator == "imacec":
+            if not ent.frequency_ent:
+                ent.frequency_ent = "m"
+            # IMACEC no tiene familia hist separada → hist no aplica
+            _trace(ent, cls.CAT, "earliest_imacec_defaults",
+                   f"freq={ent.frequency_ent}")
+
     @classmethod
     def _apply_imacec(
         cls, ent: ResolvedEntities, period: List[Any], ref_year: Optional[int]
@@ -958,6 +1111,12 @@ class Rule13_Historicos:
 # ============================================================================
 
 
+def _calc_is_explicit(ent: "ResolvedEntities") -> bool:
+    """calc_mode pedido explícitamente (clasificador con evidencia) o heredado del turno anterior: las reglas
+    de *default* (yoy) no lo reemplazan (PLAN_GRAFICO_CONTINUIDAD / PLAN_MEDIDA_PAUTA)."""
+    return getattr(ent, "calc_mode_origin", None) in ("workspace", "clasificador")
+
+
 class Rule14_PibRegionalDefaultYoY:
     """REGLA_14_PIB_REGIONAL_DEFAULT_YOY."""
 
@@ -974,7 +1133,7 @@ class Rule14_PibRegionalDefaultYoY:
             return
         if not (str(ent.region_ent or "").strip()):
             return
-        if (str(ent.calc_mode_cls or "").strip().lower()) != "original":
+        if (str(ent.calc_mode_cls or "").strip().lower()) != "original" or _calc_is_explicit(ent):
             return
         # Aplica tanto a req_form='point' (período explícito) como a
         # req_form='latest' (consulta genérica "cuál es el pib de la región X").
@@ -1017,7 +1176,10 @@ class Rule12_PibRegional:
     CAT = "CAT12"
 
     # ---- Regex --------------------------------------------------------
-    ANTARTICA_RE  = re.compile(r"\bantar[ct]ica\b", re.IGNORECASE)
+    # La `á` es obligatoria: "antártica" es la grafía correcta y la que aparece
+    # en la pauta de QA. Sin la alternativa acentuada la regla no disparaba y la
+    # consulta quedaba sin la aclaración de que Antártica es parte de Magallanes.
+    ANTARTICA_RE  = re.compile(r"\bant[aá]r[ct]ica\b", re.IGNORECASE)
     MAGALLANES_RE = re.compile(r"\bmagallanes\b",   re.IGNORECASE)
 
     # ---- LOGICA GENERAL ----------------------------------------------
@@ -1275,7 +1437,7 @@ class Rule18_PibActivityDefaultYoY:
         # NO aplicar si es regional (Rule14 maneja regional)
         if (str(ent.region_cls or "").strip().lower()) == "specific":
             return
-        if (str(ent.calc_mode_cls or "").strip().lower()) != "original":
+        if (str(ent.calc_mode_cls or "").strip().lower()) != "original" or _calc_is_explicit(ent):
             return
         if (str(ent.req_form_cls or "").strip().lower()) not in cls._REQ_FORMS:
             return
@@ -1288,6 +1450,145 @@ class Rule18_PibActivityDefaultYoY:
             cls.CAT,
             "pib_activity_default_yoy",
             f"activity_ent={ent.activity_ent} → calc_mode=yoy",
+        )
+
+    # Methods / Functions / Exceptions: (none)
+
+
+# ============================================================================
+# TIPO DE CONSULTA: 21 — PIB AGREGADO NACIONAL · default YoY
+# ============================================================================
+#
+# EXPLICACIÓN DEL PROCESO
+#   Cierra el hueco que dejaban Rule14 (PIB regional) y Rule18 (PIB por
+#   actividad): el PIB AGREGADO NACIONAL — sin región, sin actividad y sin
+#   componente del gasto — no tenía regla de default, así que el clasificador
+#   dejaba ``calc_mode=original`` y el data node respondía el NIVEL:
+#
+#     "cual es el pib del 2025"
+#       → "En 2025, el PIB alcanzó 215.645,5 miles de millones de pesos…"
+#     "cual es el valor del pib del ultimo trimestre"
+#       → "En el 1er trimestre de 2026, el PIB alcanzó 52.958,5…"
+#     "cual es el pib de los dos ultimos años"
+#       → "En 2024 y 2025 … 210.469,5 y 215.645,5…"
+#
+#   La convención del BCCh es que "cuál es el PIB de X" se responde con la
+#   VARIACIÓN INTERANUAL. Forzar ``calc_mode_cls='yoy'`` arregla la cadena
+#   completa de una sola vez:
+#     1. ``_instructions.py::_is_level_only_query`` deja de devolver True
+#        (su escalón 4 sólo dispara con calc_mode en {'', 'original'}), por lo
+#        que NO se inyecta el prefetch de nivel — ese prefetch elimina
+#        ``yoy_pct``/``pct`` de los records y deja al LLM sin la variación.
+#     2. El URL builder usa ``cbCalculo=YTYPCT``, consistente con el texto.
+#     3. El LLM cae en el default de ``_build_metric_priority_instruction``,
+#        que manda reportar ``yoy_pct``.
+#
+#   Además fija ``seasonality_ent='nsa'`` cuando viene vacío: el cuadro "PIB,
+#   referencia 2018" trae la serie original y la desestacionalizada, y sin
+#   filtro el LLM elegía libremente entre ambas (2025: 2,5% nsa vs 2,6% sa;
+#   2026-Q1: −0,5% nsa vs +0,2% sa — cambia hasta el SIGNO). La cifra de
+#   titular del BCCh es la de la serie original (no desestacionalizada).
+#
+#   Guardas (todas en AND) para no tocar los fix ya desplegados: nivel/monto
+#   explícito, nominal/precios corrientes, per cápita, ahorro externo, primer
+#   dato histórico, participaciones, contribuciones y velocidad quedan fuera.
+#
+# Trigger : indicator_ent=pib, sin región/actividad/inversión, calc_mode
+#           neutro, req_form in {point, latest, range}, price != 'co',
+#           date_direction != 'earliest', hist falsy y sin hints de nivel.
+# Output  : calc_mode_cls='yoy'  (+ seasonality_ent='nsa' si venía vacío)
+# ============================================================================
+
+
+class Rule21_PibAgregadoDefaultYoY:
+    """REGLA_21_PIB_AGREGADO_DEFAULT_YOY."""
+
+    CAT = "CAT21"
+
+    # Alias para compatibilidad: la fuente de verdad es ``_LEVEL_HINTS_RE``.
+    LEVEL_HINTS_RE = _LEVEL_HINTS_RE
+
+    # ``_LEVEL_HINTS_RE`` exige el "a" inicial ("a cuánto asciende"), por lo que
+    # "cuánto asciende el pib" se le escapa. Se cubre aquí en local para no
+    # alterar el regex compartido con Rule14/Rule18.
+    ASCIENDE_RE = re.compile(r"\bcu[aá]nt[oa]s?\s+ascien", re.IGNORECASE)
+
+    # req_form aceptados: 'point' (período explícito), 'latest' (consulta
+    # genérica) y 'range' ("los dos últimos años" → el normalizer promueve
+    # point→range cuando el período abarca más de un sub-período).
+    _REQ_FORMS = ("point", "latest", "range")
+
+    # OJO: NO se usa ``_is_empty_cls`` porque trata 'general' como vacío, y
+    # aquí 'general' SÍ es una señal de desglose (ranking regional, apertura
+    # por actividad, componentes del gasto) que debe bloquear la regla.
+    _EMPTY_CLS = ("", "none", "null")
+
+    _CALC_NEUTRAL = ("", "original")
+
+    @classmethod
+    def _cls_is_empty(cls, value: Any) -> bool:
+        if value is None:
+            return True
+        return str(value).strip().lower() in cls._EMPTY_CLS
+
+    @classmethod
+    def force_yoy(cls, ent: ResolvedEntities) -> None:
+        # 0) calc_mode heredado del turno anterior (workspace): no es un default, se respeta.
+        if _calc_is_explicit(ent):
+            return
+        # 1) Sólo PIB agregado: excluye pib_per_capita, imacec y ahorro externo.
+        if (str(ent.indicator_ent or "").strip().lower()) != "pib":
+            return
+        # 2) Sin región → Rule14 (specific) y Rule17 (general) ya cubren lo regional.
+        if not cls._cls_is_empty(ent.region_cls) or str(ent.region_ent or "").strip():
+            return
+        # 3) Sin actividad → Rule18 cubre lo de actividad; 'per_capita' es nivel.
+        if not cls._cls_is_empty(ent.activity_cls):
+            return
+        if not cls._cls_is_empty(ent.activity_cls_resolved):
+            return
+        if str(ent.activity_ent or "").strip():
+            return
+        # 4) Sin componente del gasto: consumo, FBCF, demanda interna, etc.
+        #    siguen respondiendo su nivel (alcance acordado del cambio).
+        if not cls._cls_is_empty(ent.investment_cls) or str(ent.investment_ent or "").strip():
+            return
+        # 5) Precio: 'co' sólo aparece si Rule09 detectó nominal / precios
+        #    corrientes / "PIB real" / nivel explícito → esos casos son NIVEL.
+        if "co" in (
+            str(ent.price_ent or "").strip().lower(),
+            str(ent.price or "").strip().lower(),
+        ):
+            return
+        # 6) No pisar cálculos ya resueltos (yoy, prev_period, share, contribution).
+        if (str(ent.calc_mode_cls or "").strip().lower()) not in cls._CALC_NEUTRAL:
+            return
+        # 7) Formas de consulta puntuales o de rango; 'earliest' queda fuera.
+        if (str(ent.req_form_cls or "").strip().lower()) not in cls._REQ_FORMS:
+            return
+        # 8) Primer dato histórico (Rule13) → reporta nivel + variación propios.
+        if (str(ent.date_direction or "").strip().lower()) == "earliest":
+            return
+        # 9) Familia histórica (piso 1960): congelada por fix/PLAN_01_HISTORIA.
+        if str(ent.hist or "").strip() in ("1", "True"):
+            return
+        # 10) Hints léxicos de nivel/monto → el usuario pidió el valor absoluto.
+        q = _ensure_text(ent.question)
+        if cls.LEVEL_HINTS_RE.search(q) or cls.ASCIENDE_RE.search(q):
+            return
+
+        ent.calc_mode_cls = "yoy"
+        # Serie original (no desestacionalizada): es la cifra de titular y evita
+        # que el LLM alterne entre la serie nsa y la sa del mismo cuadro.
+        seasonality_note = ""
+        if not str(ent.seasonality_ent or "").strip():
+            ent.seasonality_ent = "nsa"
+            seasonality_note = ", seasonality=nsa"
+        _trace(
+            ent,
+            cls.CAT,
+            "pib_agregado_default_yoy",
+            f"req_form={ent.req_form_cls} → calc_mode=yoy{seasonality_note}",
         )
 
     # Methods / Functions / Exceptions: (none)
@@ -1337,6 +1638,345 @@ class RuleGreeting:
 
 
 # ============================================================================
+#
+# EXPLICACIÓN DEL PROCESO
+#   REGLA_19_HISTORIA_PUBLICACION. Consultas metodológicas sobre la HISTORIA de
+#   publicación de las series ("¿desde cuándo se publica el PIB?", "¿cuándo se
+#   publicó el primer PIB?", "¿cuál es el PIB más antiguo?", "¿qué
+#   compilaciones de referencia existen?").
+#
+#   Estas preguntas NO piden una cifra: piden el año de inicio y el cuadro de
+#   la BDE donde consultar la serie. Hoy el clasificador oscila (a veces las
+#   marca `value` → nodo DATA) y el override de `req_form=earliest` en
+#   ingest.py las fuerza a DATA, produciendo respuestas con cifras en vez de la
+#   referencia al cuadro.
+#
+#   Es una regla de RUTEO + RESPUESTA determinista:
+#     - `is_history_method_intent(q)` → consumida por ingest.py para forzar
+#       intent='method' (ruta RAG).
+#     - `build_answer(q)` → consumida por llm.py (nodo RAG) para responder sin
+#       llamar al LLM, con UN solo enlace (evita la doble referencia).
+#
+# Input   : question
+# Output  : bool | Optional[str]
+# ============================================================================
+
+
+class Rule19_HistoriaPublicacion:
+    """REGLA_19_HISTORIA_PUBLICACION (historia de publicación + compilaciones)."""
+
+    CAT = "CAT19"
+
+    # ---- Cuadros de la BDE (fuente única de los enlaces) ---------------
+    _BDE_CUADRO = "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76"
+    # PIB y componentes del gasto, series empalmadas referencia 2018 (desde 1960).
+    URL_HIST_CORR = f"{_BDE_CUADRO}/CCNN_HIST18_CORR/637854521469707003"
+    # Ahorro (participación en el PIB), información histórica.
+    URL_HIST_PPAG = f"{_BDE_CUADRO}/CCNN_HIST18_PPAG/637854522309509846"
+    # IMACEC empalmado (desde 1996).
+    URL_IMACEC = f"{_BDE_CUADRO}/CCNN2018_IMACEC_01_A/638131830306828693"
+    # Raíz de la Base de Datos Estadísticos.
+    URL_BDE_ROOT = "https://si3.bcentral.cl/siete/"
+
+    # Compilaciones de referencia publicadas por el Banco Central.
+    COMPILACIONES = (1977, 1986, 1996, 2003, 2008, 2013, 2018)
+
+    # ---- Regex --------------------------------------------------------
+    # A) "¿desde cuándo / desde|en qué año ... se publica(ó)?" (historia)
+    #
+    # FRONTERA CON Rule06 (calendario de publicaciones): la alternativa suelta
+    # "cuándo" en PRESENTE capturaba "cuándo se publica el IMACEC", que es una
+    # pregunta por la PRÓXIMA publicación y le corresponde a Rule06. Como
+    # Rule19 cortocircuita el LLM en make_rag_node, esas consultas recibían la
+    # respuesta de historia ("El primer IMACEC se publicó el año 1996…").
+    # Ahora "cuándo" a secas solo cuenta en PASADO ("cuándo se publicó el
+    # primer PIB"); el sentido histórico en presente exige "desde".
+    PUBLICACION_RE = re.compile(
+        r"(?:"
+        r"(?:desde\s+cu[aá]ndo|(?:desde|en)\s+qu[eé]\s+a[nñ]o).{0,40}?\bse\s+public"
+        r"|"
+        r"\bcu[aá]ndo\b.{0,40}?\bse\s+public[oó]\b"
+        r")",
+        re.IGNORECASE | re.DOTALL,
+    )
+    # B) "el más antiguo" — solo si NO piden explícitamente el valor/cifra.
+    MAS_ANTIGUO_RE = re.compile(r"\bm[aá]s\s+antigu[oa]\b", re.IGNORECASE)
+    # Excluyente de B: si preguntan por el VALOR, es consulta de datos.
+    # `c[uú]?[aá]nt[oa]` cubre también la tilde mal puesta ("cúanto"), que
+    # aparece varias veces en la pauta de QA y hacía fallar la exclusión.
+    VALOR_HINTS_RE = re.compile(
+        r"\bvalor(?:es)?\b|\bcifra\b|\bc[uú][aá]nt[oa]\b|\bmonto\b|\bnivel(?:es)?\b",
+        re.IGNORECASE,
+    )
+    # C) "compilaciones de referencia"
+    COMPILACIONES_RE = re.compile(
+        r"compilaci[oó]n(?:es)?\s+de\s+referencia", re.IGNORECASE
+    )
+
+    # ---- Conceptos → (etiqueta, verbo, año de inicio, url, tipo) -------
+    # `tipo` elige la plantilla de redacción (ver build_answer):
+    #   "indicador"  → "El primer PIB se publicó el año 1960 y sus valores…"
+    #   "componente" → "La inversión en Chile se publica desde el año 1960 y…"
+    # El orden importa: se evalúa de más específico a más general (p.ej.
+    # "demanda interna" antes que "pib", "imacec" antes que "pib").
+    _CONCEPTOS = (
+        (
+            re.compile(r"\bdemanda\s+interna\b", re.IGNORECASE),
+            ("La demanda interna", "se publica", 1960, "URL_HIST_CORR", "componente"),
+        ),
+        (
+            re.compile(
+                r"\bexportaci[oó]n(?:es)?\b|\bimportaci[oó]n(?:es)?\b", re.IGNORECASE
+            ),
+            ("Las exportaciones e importaciones", "se publican", 1960, "URL_HIST_CORR", "componente"),
+        ),
+        (
+            re.compile(
+                r"\binversi[oó]n\b|\bfbcf\b|formaci[oó]n\s+bruta\s+de\s+capital",
+                re.IGNORECASE,
+            ),
+            ("La inversión", "se publica", 1960, "URL_HIST_CORR", "componente"),
+        ),
+        (
+            re.compile(r"\bahorro\b", re.IGNORECASE),
+            ("El ahorro", "se publica", 1960, "URL_HIST_PPAG", "componente"),
+        ),
+        (
+            re.compile(r"\bimacec\b", re.IGNORECASE),
+            ("IMACEC", "se publica", 1996, "URL_IMACEC", "indicador"),
+        ),
+        (
+            re.compile(r"\bpib\b|producto\s+interno\s+bruto", re.IGNORECASE),
+            ("PIB", "se publica", 1960, "URL_HIST_CORR", "indicador"),
+        ),
+    )
+
+    # ---- LOGICA GENERAL ----------------------------------------------
+    @classmethod
+    def is_history_method_intent(cls, question: str) -> bool:
+        """True si la consulta pide la historia de publicación (no una cifra)."""
+        q = _ensure_text(question)
+        if not q.strip():
+            return False
+        if cls.COMPILACIONES_RE.search(q):
+            return True
+        # Solo aplica a conceptos que conocemos (evita capturar temas ajenos).
+        if cls._match_concepto(q) is None:
+            return False
+        if cls.PUBLICACION_RE.search(q):
+            return True
+        if cls.MAS_ANTIGUO_RE.search(q) and not cls.VALOR_HINTS_RE.search(q):
+            return True
+        return False
+
+    @classmethod
+    def _source_footer(cls, url: str) -> str:
+        """Footer estándar de fuente, igual al usado por el nodo DATA
+        (``orchestrator/data/_export.py::_build_source_footer``): la URL va en
+        el hipervínculo del footer, NUNCA cruda dentro del cuerpo del texto.
+        """
+        return (
+            f"\n\n**Fuente:** 🔗 [Base de Datos Estadísticos (BDE)]({url}) "
+            "del Banco Central de Chile."
+        )
+
+    @classmethod
+    def build_answer(cls, question: str) -> Optional[str]:
+        """Respuesta determinista con UN solo enlace, o None si no aplica.
+
+        La redacción reproduce la columna RESPUESTA ESPERADA de fix/FIXED.xlsx,
+        corrigiendo solo dos erratas evidentes del original: la cláusula
+        duplicada ("puedes encontrar sus valores … los pueden encontrar") y
+        "La ahorro" → "El ahorro". La URL se entrega como footer de fuente
+        estándar (``**Fuente:** 🔗 [...] del Banco Central de Chile.``), no
+        embebida cruda en la oración.
+        """
+        q = _ensure_text(question)
+        if not q.strip():
+            return None
+
+        if cls.COMPILACIONES_RE.search(q):
+            years = ", ".join(str(y) for y in cls.COMPILACIONES[:-1])
+            return (
+                f"Existen las compilaciones de referencia del año {years} y "
+                f"{cls.COMPILACIONES[-1]}. Esto se puede encontrar en la Base de "
+                f"Datos Estadísticos.{cls._source_footer(cls.URL_BDE_ROOT)}"
+            )
+
+        if not cls.is_history_method_intent(q):
+            return None
+
+        concepto = cls._match_concepto(q)
+        if concepto is None:
+            return None
+        label, verbo, year, url_attr, kind = concepto
+        url = getattr(cls, url_attr)
+
+        if kind == "indicador":
+            return (
+                f"El primer {label} se publicó el año {year} y sus valores "
+                f"(referencia 2018) los pueden encontrar en el siguiente cuadro de la "
+                f"base de datos estadísticos (series empalmadas)."
+                f"{cls._source_footer(url)}"
+            )
+        return (
+            f"{label} en Chile {verbo} desde el año {year} y puedes encontrar sus "
+            f"valores (referencia 2018) en el siguiente cuadro de la base de datos "
+            f"estadísticos (series empalmadas).{cls._source_footer(url)}"
+        )
+
+    # Concepto por clave (clasificador híbrido: el LLM entrega la clave, sin regex sobre el texto).
+    _CONCEPTO_KEYS = {
+        "demanda_interna": 0, "exportaciones": 1, "importaciones": 1, "inversion": 2,
+        "ahorro": 3, "imacec": 4, "pib": 5,
+    }
+
+    @classmethod
+    def build_answer_for_concept(cls, concepto: Optional[str]) -> Optional[str]:
+        """Misma respuesta determinista de ``build_answer``, pero a partir de la clave del concepto."""
+        key = _ensure_text(concepto).strip().lower()
+        if key == "compilaciones":
+            years = ", ".join(str(y) for y in cls.COMPILACIONES[:-1])
+            return (
+                f"Existen las compilaciones de referencia del año {years} y "
+                f"{cls.COMPILACIONES[-1]}. Esto se puede encontrar en la Base de "
+                f"Datos Estadísticos.{cls._source_footer(cls.URL_BDE_ROOT)}"
+            )
+        idx = cls._CONCEPTO_KEYS.get(key)
+        if idx is None:
+            return None
+        label, verbo, year, url_attr, kind = cls._CONCEPTOS[idx][1]
+        url = getattr(cls, url_attr)
+        if kind == "indicador":
+            return (
+                f"El primer {label} se publicó el año {year} y sus valores "
+                f"(referencia 2018) los pueden encontrar en el siguiente cuadro de la "
+                f"base de datos estadísticos (series empalmadas)."
+                f"{cls._source_footer(url)}"
+            )
+        return (
+            f"{label} en Chile {verbo} desde el año {year} y puedes encontrar sus "
+            f"valores (referencia 2018) en el siguiente cuadro de la base de datos "
+            f"estadísticos (series empalmadas).{cls._source_footer(url)}"
+        )
+
+    # ---- Methods ------------------------------------------------------
+    @classmethod
+    def _match_concepto(cls, question: str):
+        for pattern, meta in cls._CONCEPTOS:
+            if pattern.search(question):
+                return meta
+        return None
+
+    # Functions / Exceptions: (none)
+
+
+# ============================================================================
+# TIPO DE CONSULTA: 22 — PROYECCIONES → IPoM
+# ============================================================================
+#
+# EXPLICACIÓN DEL PROCESO
+#   El Banco Central NO publica proyecciones en la Base de Datos Estadísticos:
+#   las publica en el Informe de Política Monetaria (IPoM). Hasta ahora la
+#   palabra "proyección" era INVISIBLE para todo el pipeline (no está en el
+#   vocabulario del normalizer, el NER no la etiqueta y ``req_form`` sólo
+#   distingue point/range/latest/earliest, sin noción de futuro), así que
+#   "cuál es la proyección del PIB" era indistinguible de "cuál es el PIB" y
+#   se respondía con el dato del último trimestre.
+#
+#   Peor aún: ``Rule05.BLOCKLIST_RE`` contiene 'ipom' e 'inflación', de modo
+#   que "qué dice el IPoM" caía en scope_block con el mensaje genérico
+#   "Esta IA responde solamente consultas del PIB e IMACEC" — exactamente lo
+#   contrario de derivar al informe. Por eso esta regla además EXIME del gate
+#   de fuera de alcance (ver ``Rule05.is_out_of_scope``).
+#
+#   Se replica el patrón de Rule19: predicado de ruteo + respuesta determinista
+#   con UN solo enlace, cortocircuitando el LLM en ``llm.py::make_rag_node``.
+#   No se usa ``scope_block`` (mensaje único, y su sanitizer descarta enlaces
+#   markdown) ni ``answer_note`` de Rule20 (instrucción blanda: seguiría
+#   entregando la cifra histórica).
+#
+# Trigger : mención explícita al IPoM, o intención de proyección + contexto
+#           macro (pib/imacec/economía/actividad/crecimiento/inflación).
+# Output  : respuesta determinista con el enlace al IPoM; sin llamada al LLM.
+# ============================================================================
+
+
+class Rule22_ProyeccionesIPoM:
+    """REGLA_22_PROYECCIONES_IPOM."""
+
+    CAT = "CAT22"
+
+    URL_IPOM = "https://www.bcentral.cl/areas/politica-monetaria/informe-de-politica-monetaria"
+
+    # ---- Regex --------------------------------------------------------
+    # A) Intención de proyección/pronóstico (requiere contexto macro).
+    PROYECCION_RE = re.compile(
+        r"\bproyecci[oó]n(?:es)?\b|\bproyectad[oa]s?\b|\bpron[oó]stic\w*\b"
+        r"|\bexpectativas?\s+de\s+(?:crecimiento|inflaci[oó]n|actividad)\b"
+        r"|\bcu[aá]nto\s+(?:crecer[aá]|va\s+a\s+crecer)\b"
+        r"|\bse\s+espera\s+que\b"
+        r"|\bestimaci[oó]n(?:es)?\s+(?:de|del|para)\s+(?:crecimiento|el\s+pib|la\s+inflaci[oó]n)\b",
+        re.IGNORECASE,
+    )
+    # B) Mención explícita al informe: basta por sí sola.
+    IPOM_RE = re.compile(
+        r"\bipom\b|informe\s+de\s+pol[ií]tica\s+monetaria",
+        re.IGNORECASE,
+    )
+    # Contexto macro exigido para (A): evita capturar "proyección de ventas".
+    MACRO_RE = re.compile(
+        r"\bpib\b|\bimacec\b|producto\s+interno\s+bruto|econom[ií]a|"
+        r"actividad\s+econ[oó]mica|crecimiento|inflaci[oó]n",
+        re.IGNORECASE,
+    )
+
+    # ---- LOGICA GENERAL ----------------------------------------------
+    @classmethod
+    def is_projection_intent(cls, question: str) -> bool:
+        """True si la consulta pide una proyección (no un dato publicado)."""
+        q = _ensure_text(question)
+        if not q.strip():
+            return False
+        if cls.IPOM_RE.search(q):
+            return True
+        return bool(cls.PROYECCION_RE.search(q) and cls.MACRO_RE.search(q))
+
+    @classmethod
+    def build_answer(cls, question: str) -> Optional[str]:
+        """Respuesta determinista con UN solo enlace, o None si no aplica."""
+        if not cls.is_projection_intent(question):
+            return None
+        return cls.deterministic_answer()
+
+    @classmethod
+    def deterministic_answer(cls) -> str:
+        """Respuesta fija (clasificador híbrido: la intención ya la decidió el LLM)."""
+        return (
+            "El Banco Central de Chile no publica proyecciones en la Base de "
+            "Datos Estadísticos. Las proyecciones de crecimiento del PIB, de "
+            "actividad económica y de inflación se publican en el Informe de "
+            "Política Monetaria (IPoM), que el Consejo emite trimestralmente."
+            + cls._source_footer()
+        )
+
+    # ---- Methods ------------------------------------------------------
+    @classmethod
+    def _source_footer(cls) -> str:
+        """Footer con la misma forma que el de Rule19, pero apuntando al IPoM.
+
+        No se reutiliza ``Rule19._source_footer`` porque su etiqueta es fija
+        ("Base de Datos Estadísticos (BDE)") y aquí la fuente es otra.
+        """
+        return (
+            f"\n\n**Fuente:** 🔗 [Informe de Política Monetaria (IPoM)]({cls.URL_IPOM}) "
+            "del Banco Central de Chile."
+        )
+
+    # Functions / Exceptions: (none)
+
+
+# ============================================================================
 # PIPELINE — apply_business_rules
 # ============================================================================
 #
@@ -1345,14 +1985,264 @@ class RuleGreeting:
 # ============================================================================
 
 
+class Rule20_CoberturaTerritorialYMetrica:
+    """REGLA_20 — Límites de cobertura territorial y métrica reportada.
+
+    Tres correcciones independientes, todas declarativas y sin tocar el clasificador:
+
+    · PLAN-A (ahorro externo): SIEMPRE se reporta el NIVEL en pesos a precios
+      corrientes, nunca un porcentaje ni una variación. El NER co-emite
+      investment=ahorro_externo + indicator=pib cuando la pregunta dice "en
+      términos del PIB", y el normalizador lo mapea al cuadro "% del PIB"; aquí
+      se reconduce al cuadro en pesos.
+
+    · PLAN-B (velocidad regional): no existe PIB regional desestacionalizado
+      (0 cuadros regionales con seasonality=sa en el data_store), por lo que la
+      "velocidad" solo se publica a nivel nacional. Se reporta la variación
+      interanual y se advierte la limitación.
+
+    · PLAN-C (PIB comunal): el clasificador entrega region_cls='specific' con
+      region_ent=None cuando detecta un territorio que NO es una de las 16
+      regiones (comuna o ciudad). Esa COMBINACIÓN es la señal: se mapea la
+      comuna a su región con una tabla fija y se advierte que no hay PIB comunal.
+      Sin este ajuste la búsqueda viaja con has_region=1 SIN filtro de región y
+      se termina rotulando una cifra ajena con el nombre de la comuna.
+    """
+
+    CAT = "CAT20"
+
+    # ---- Regex --------------------------------------------------------
+    VELOCIDAD_RE = re.compile(r"\bvelocidad(?:es)?\b", re.IGNORECASE)
+
+    # ---- Tablas fijas -------------------------------------------------
+    # Etiqueta legible de cada región (para redactar la nota).
+    _REGION_LABEL: Dict[str, str] = {
+        "arica_parinacota": "Región de Arica y Parinacota",
+        "tarapaca": "Región de Tarapacá",
+        "antofagasta": "Región de Antofagasta",
+        "atacama": "Región de Atacama",
+        "coquimbo": "Región de Coquimbo",
+        "valparaiso": "Región de Valparaíso",
+        "metropolitana": "Región Metropolitana de Santiago",
+        "ohiggins": "Región del Libertador General Bernardo O'Higgins",
+        "maule": "Región del Maule",
+        "nuble": "Región de Ñuble",
+        "biobio": "Región del Biobío",
+        "araucania": "Región de La Araucanía",
+        "los_rios": "Región de Los Ríos",
+        "los_lagos": "Región de Los Lagos",
+        "aysen": "Región de Aysén del General Carlos Ibáñez del Campo",
+        "magallanes": "Región de Magallanes y de la Antártica Chilena",
+    }
+
+    # Comunas y ciudades → región. Tabla AMPLIABLE: agregar una comuna es
+    # agregar una línea. Las comunas ausentes NO quedan sin protección: el
+    # disparador (region_cls=specific + region_ent=None) igual evita atribuirles
+    # una cifra que no es suya (ver resolve_territorio).
+    _COMUNA_A_REGION: Dict[str, str] = {
+        # Arica y Parinacota
+        "arica": "arica_parinacota", "putre": "arica_parinacota",
+        # Tarapacá
+        "iquique": "tarapaca", "alto hospicio": "tarapaca", "pozo almonte": "tarapaca",
+        # Antofagasta
+        "calama": "antofagasta", "tocopilla": "antofagasta", "mejillones": "antofagasta",
+        "taltal": "antofagasta", "san pedro de atacama": "antofagasta",
+        # Atacama
+        "copiapo": "atacama", "vallenar": "atacama", "caldera": "atacama",
+        "chanaral": "atacama", "huasco": "atacama",
+        # Coquimbo
+        "la serena": "coquimbo", "ovalle": "coquimbo", "illapel": "coquimbo",
+        "vicuna": "coquimbo", "los vilos": "coquimbo",
+        # Valparaíso
+        "vina del mar": "valparaiso", "quilpue": "valparaiso", "villa alemana": "valparaiso",
+        "san antonio": "valparaiso", "quillota": "valparaiso", "los andes": "valparaiso",
+        "san felipe": "valparaiso", "concon": "valparaiso", "casablanca": "valparaiso",
+        "la calera": "valparaiso", "limache": "valparaiso", "isla de pascua": "valparaiso",
+        # Metropolitana
+        "melipilla": "metropolitana", "puente alto": "metropolitana", "maipu": "metropolitana",
+        "la florida": "metropolitana", "las condes": "metropolitana",
+        "providencia": "metropolitana", "nunoa": "metropolitana", "talagante": "metropolitana",
+        "colina": "metropolitana", "san bernardo": "metropolitana",
+        "penalolen": "metropolitana", "la pintana": "metropolitana",
+        "quilicura": "metropolitana", "pudahuel": "metropolitana", "buin": "metropolitana",
+        "curacavi": "metropolitana", "lampa": "metropolitana", "penaflor": "metropolitana",
+        "el monte": "metropolitana", "isla de maipo": "metropolitana",
+        "padre hurtado": "metropolitana", "recoleta": "metropolitana",
+        "la reina": "metropolitana", "vitacura": "metropolitana", "macul": "metropolitana",
+        "estacion central": "metropolitana", "renca": "metropolitana",
+        # O'Higgins
+        "rancagua": "ohiggins", "san fernando": "ohiggins", "santa cruz": "ohiggins",
+        "rengo": "ohiggins", "machali": "ohiggins", "pichilemu": "ohiggins",
+        "san vicente": "ohiggins",
+        # Maule
+        "talca": "maule", "curico": "maule", "linares": "maule", "constitucion": "maule",
+        "cauquenes": "maule", "molina": "maule", "san javier": "maule",
+        # Ñuble
+        "chillan": "nuble", "san carlos": "nuble", "bulnes": "nuble",
+        "quirihue": "nuble", "yungay": "nuble", "coihueco": "nuble",
+        # Biobío
+        "concepcion": "biobio", "talcahuano": "biobio", "los angeles": "biobio",
+        "chiguayante": "biobio", "san pedro de la paz": "biobio", "coronel": "biobio",
+        "lota": "biobio", "hualpen": "biobio", "tome": "biobio", "penco": "biobio",
+        "arauco": "biobio", "lebu": "biobio", "canete": "biobio",
+        # La Araucanía
+        "temuco": "araucania", "padre las casas": "araucania", "villarrica": "araucania",
+        "angol": "araucania", "pucon": "araucania", "victoria": "araucania",
+        "lautaro": "araucania", "nueva imperial": "araucania",
+        # Los Ríos
+        "valdivia": "los_rios", "la union": "los_rios", "rio bueno": "los_rios",
+        "panguipulli": "los_rios", "lanco": "los_rios", "paillaco": "los_rios",
+        # Los Lagos
+        "puerto montt": "los_lagos", "osorno": "los_lagos", "castro": "los_lagos",
+        "ancud": "los_lagos", "puerto varas": "los_lagos", "calbuco": "los_lagos",
+        "quellon": "los_lagos", "frutillar": "los_lagos", "llanquihue": "los_lagos",
+        # Aysén
+        "coyhaique": "aysen", "puerto aysen": "aysen", "chile chico": "aysen",
+        "cochrane": "aysen",
+        # Magallanes
+        "punta arenas": "magallanes", "puerto natales": "magallanes",
+        "porvenir": "magallanes", "puerto williams": "magallanes",
+    }
+
+    # Regex de comunas, construido una vez. Nombres largos primero para que
+    # "san pedro de la paz" gane sobre "san pedro".
+    _COMUNA_RE = re.compile(
+        r"\b(" + "|".join(
+            re.escape(name) for name in sorted(_COMUNA_A_REGION, key=len, reverse=True)
+        ) + r")\b",
+        re.IGNORECASE,
+    )
+
+    # ---- LOGICA GENERAL ----------------------------------------------
+    @classmethod
+    def resolve_territorio(cls, ent: ResolvedEntities) -> None:
+        """PLAN-C: territorio sub-regional (comuna/ciudad) → región, o bloqueo."""
+        # La señal es la COMBINACIÓN: el clasificador detectó un territorio
+        # (region_cls=specific) que el normalizador NO resolvió a una de las 16
+        # regiones (region_ent vacío). Si resolvió una región, no se toca nada:
+        # así los homónimos (Antofagasta, Valparaíso, Coquimbo) siempre ganan
+        # como región.
+        if str(ent.region_cls or "").strip().lower() != "specific":
+            return
+        if str(ent.region_ent or "").strip():
+            return
+
+        comuna = cls._match_comuna(_ensure_text(ent.question))
+        if comuna:
+            region = cls._COMUNA_A_REGION[comuna]
+            label = cls._REGION_LABEL.get(region, region)
+            ent.region_ent = region
+            ent.answer_note = (
+                "COBERTURA TERRITORIAL: el Banco Central NO publica PIB comunal ni por "
+                f"ciudad. La cifra corresponde a la {label}, a la que pertenece "
+                f"{comuna.title()}. Indícalo explícitamente en la respuesta: primero aclara "
+                "que no existe PIB comunal y que se reporta el de su región, y recién "
+                f"entonces entrega el dato. NUNCA rotules la cifra como PIB de {comuna.title()}."
+            )
+            _trace(ent, cls.CAT, "comuna_a_region",
+                   f"{comuna} → region_ent={region}")
+            return
+
+        # Territorio no mapeado: se limpia region_cls para que la búsqueda no
+        # viaje con has_region=1 sin filtro (que es lo que hacía tomar un cuadro
+        # regional arbitrario y rotularlo con el nombre del territorio).
+        ent.region_cls = "none"
+        ent.answer_note = (
+            "COBERTURA TERRITORIAL: el territorio mencionado no corresponde a ninguna de "
+            "las 16 regiones y el Banco Central NO publica PIB comunal ni por ciudad. "
+            "La cifra que entregues es el agregado NACIONAL: dilo explícitamente y NUNCA "
+            "la atribuyas al territorio consultado."
+        )
+        _trace(ent, cls.CAT, "territorio_no_mapeado",
+               "region_cls=specific sin region_ent → region_cls=none")
+
+    @classmethod
+    def flag_velocidad_regional(cls, ent: ResolvedEntities) -> None:
+        """PLAN-B: no existe PIB regional desestacionalizado ("velocidad")."""
+        if str(ent.indicator_ent or "").strip().lower() != "pib":
+            return
+        if str(ent.region_cls or "").strip().lower() != "specific":
+            return
+        calc = str(ent.calc_mode_cls or "").strip().lower()
+        pide_velocidad = bool(cls.VELOCIDAD_RE.search(_ensure_text(ent.question)))
+        if calc != "prev_period" and not pide_velocidad:
+            return
+
+        # La variación t-1 regional existe pero es NSA: presentarla como
+        # "velocidad" es incorrecto. Se reporta la interanual, que sí es
+        # comparable, y se advierte la limitación.
+        ent.calc_mode_cls = "yoy"
+        # La interanual regional sólo existe en la serie original (no hay PIB regional sa).
+        if str(ent.seasonality_ent or "").strip().lower() == "sa":
+            ent.seasonality_ent = "nsa"
+        ent.answer_note = (
+            "COBERTURA: el Banco Central NO publica PIB regional desestacionalizado, por lo "
+            "que NO existe 'velocidad' (variación desestacionalizada respecto al período "
+            "anterior) a nivel regional: solo se publica a nivel nacional. Indícalo "
+            "explícitamente y reporta la variación respecto al mismo período del año "
+            "anterior, que es la disponible para la región."
+        )
+        _trace(ent, cls.CAT, "sin_velocidad_regional",
+               f"calc_mode={calc} → yoy (no hay serie regional sa)")
+
+    @classmethod
+    def force_ahorro_externo_nivel(cls, ent: ResolvedEntities) -> None:
+        """PLAN-A: el ahorro externo se reporta SIEMPRE como nivel en pesos."""
+        indicator = str(ent.indicator_ent or "").strip().lower()
+        if indicator not in ("ahorro_externo", "ahorro_externo_pib"):
+            return
+        # PLAN_MEDIDA_PAUTA (fila 117): "en términos del PIB" pedido explícitamente (participación verificada por
+        # el clasificador) se responde en % del PIB; sin eso, el ahorro externo sigue en pesos (fila 119).
+        if getattr(ent, "calc_mode_origin", None) == "clasificador" \
+                and str(ent.calc_mode_cls or "").strip().lower() == "share":
+            ent.indicator_ent = "ahorro_externo_pib"
+            ent.calc_mode_cls = "original"      # el valor del cuadro ya es el % del PIB
+            _trace(ent, cls.CAT, "ahorro_externo_pct_pib", "participación pedida → cuadro % del PIB")
+            return
+
+        # "en términos del PIB" enruta al cuadro de porcentaje; se reconduce al
+        # cuadro en pesos para no entregar nunca un porcentaje ni una variación.
+        ent.indicator_ent = "ahorro_externo"
+        ent.calc_mode_cls = "original"
+        ent.price_ent = "co"
+        ent.answer_note = (
+            "AHORRO EXTERNO — MÉTRICA OBLIGATORIA: reporta SIEMPRE el NIVEL a precios "
+            "corrientes, NUNCA un porcentaje, una participación ni una variación. "
+            "Usa esta forma exacta: 'En <período>, el ahorro externo a precios corrientes "
+            "registró un nivel de <valor> miles de millones de pesos.' "
+            "El monto va sin decimales."
+        )
+        _trace(ent, cls.CAT, "ahorro_externo_nivel",
+               f"indicator={indicator} → ahorro_externo (nivel, price=co)")
+
+    # ---- Methods ------------------------------------------------------
+    @classmethod
+    def _match_comuna(cls, question: str) -> Optional[str]:
+        """Nombre canónico de la comuna/ciudad mencionada, o None."""
+        if not question.strip():
+            return None
+        normalized = _strip_accents(question)
+        match = cls._COMUNA_RE.search(normalized)
+        return match.group(1).lower() if match else None
+
+    # Functions / Exceptions: (none)
+
+
 _RULES_PIPELINE = [
+    # PLAN-C primero: resuelve el territorio antes de cualquier regla regional
+    # (Rule13/Rule14/Rule17 dependen de region_cls/region_ent).
+    Rule20_CoberturaTerritorialYMetrica.resolve_territorio,
     Rule10_Participaciones.detect_share_intent,
     Rule02_VariacionesDesest.natural_freq_is_prev_period,
     Rule02_VariacionesDesest.sa_implies_prev_period,
+    # PLAN-B después de Rule02, que es quien fija prev_period ("velocidad").
+    Rule20_CoberturaTerritorialYMetrica.flag_velocidad_regional,
     Rule01_ContribucionGrupal.force_general,
     Rule03_ValidacionPeriodoIMACEC.force_monthly,
     Rule15_CrecimientoChileToPIB.force_pib_for_crecimiento_anual,  # antes de Rule07/09
     Rule07_ContribucionIndividual.default_activity,
+    # PLAN-A antes de Rule09: fija price_ent='co' y Rule09 lo respeta.
+    Rule20_CoberturaTerritorialYMetrica.force_ahorro_externo_nivel,
     Rule09_NivelesNominales.assign_price,
     Rule13_Historicos.apply_floor,
     Rule01_ContribucionGrupal.demanda_interna,
@@ -1361,6 +2251,10 @@ _RULES_PIPELINE = [
     Rule17_PibRegionalRanking.force_regional_ranking,     # antes de Rule14
     Rule14_PibRegionalDefaultYoY.force_yoy,
     Rule18_PibActivityDefaultYoY.force_yoy,         # PIB por actividad (no regional)
+    # PIB agregado nacional: después de Rule09 (price), Rule13 (hist/earliest),
+    # Rule14 y Rule18, para reclamar "agregado" sólo cuando las reglas de
+    # territorio/actividad ya declinaron.
+    Rule21_PibAgregadoDefaultYoY.force_yoy,
     Rule12_PibRegional.flag_antartica_standalone,   # BUG-B2: alias geográfico
 ]
 
@@ -1390,15 +2284,41 @@ _CALENDAR_INTENT_RE = Rule06_Calendario.INTENT_RE
 _VALUE_DESEST_RE = Rule02_VariacionesDesest.VALUE_DESEST_RE
 _GREETING_RE = RuleGreeting.GREETING_RE
 _OUT_OF_SCOPE_ALLOWLIST_RE = Rule05_FueraDeAlcance.ALLOWLIST_RE
+# Señal PURAMENTE TEXTUAL de tema ajeno: no depende de las entidades del NER,
+# por lo que sigue siendo fiable aunque el clasificador esté caído.
+_OUT_OF_SCOPE_BLOCKLIST_RE = Rule05_FueraDeAlcance.BLOCKLIST_RE
 _SHARE_INTENT_RE = Rule10_Participaciones.INTENT_RE
 _YOY_KEYWORDS_RE = Rule02_VariacionesDesest.YOY_KEYWORDS_RE
 _VAR_MENSUAL_RE = Rule02_VariacionesDesest.VAR_MENSUAL_RE
 _VAR_TRIMESTRAL_RE = Rule02_VariacionesDesest.VAR_TRIMESTRAL_RE
+_HISTORIA_PUBLICACION_RE = Rule19_HistoriaPublicacion.PUBLICACION_RE
 
 
 # Predicates de ruteo (alias) -------------------------------------------------
 def _is_calendar_intent(question: str) -> bool:
     return Rule06_Calendario.is_calendar_intent(question)
+
+
+def _comuna_a_region(question: str) -> Optional[str]:
+    """Región a la que pertenece la comuna/ciudad mencionada, o None."""
+    comuna = Rule20_CoberturaTerritorialYMetrica._match_comuna(_ensure_text(question))
+    return Rule20_CoberturaTerritorialYMetrica._COMUNA_A_REGION.get(comuna) if comuna else None
+
+
+def _is_history_method_intent(question: str) -> bool:
+    return Rule19_HistoriaPublicacion.is_history_method_intent(question)
+
+
+def _build_history_answer(question: str) -> Optional[str]:
+    return Rule19_HistoriaPublicacion.build_answer(question)
+
+
+def _is_projection_intent(question: str) -> bool:
+    return Rule22_ProyeccionesIPoM.is_projection_intent(question)
+
+
+def _build_projection_answer(question: str) -> Optional[str]:
+    return Rule22_ProyeccionesIPoM.build_answer(question)
 
 
 def _is_value_desestacionalizado(question: str) -> bool:
@@ -1482,6 +2402,8 @@ __all__ = [
     "Rule16_PibLargoPlazoAnual",
     "Rule17_PibRegionalRanking",
     "Rule18_PibActivityDefaultYoY",
+    "Rule21_PibAgregadoDefaultYoY",
+    "Rule22_ProyeccionesIPoM",
     "RuleGreeting",
     # Predicates de ruteo
     "_is_calendar_intent",

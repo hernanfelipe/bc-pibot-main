@@ -17,6 +17,7 @@ from ..state import (
     _merge_entity_fields,
 )
 from ..session import extract_latest_entity_from_history, load_previous_agent_state
+from orchestrator.utils.component_normalizer import drop_non_activity_words
 
 # Reglas post-clasificador centralizadas (predicates + regex).
 # Se importan desde rules.post_classifier para mantener un único punto de
@@ -26,10 +27,13 @@ from rules.post_classifier import (
     _CALENDAR_INTENT_RE,
     _GREETING_RE,
     _OUT_OF_SCOPE_ALLOWLIST_RE,
+    _OUT_OF_SCOPE_BLOCKLIST_RE,
     _VALUE_DESEST_RE,
     _is_calendar_intent,
     _is_greeting,
+    _is_history_method_intent,
     _is_out_of_scope,
+    _is_projection_intent,
     _is_value_desestacionalizado,
 )
 
@@ -74,6 +78,107 @@ _PREVIOUS_ACTIVITY_HINTS = {
     "comercio",
     "impuesto",
 }
+
+# R3 — "grafica la serie anterior": frases que remiten al cuadro/serie del turno
+# previo. Sólo se usan si hay un workspace guardado y CONTEXT_WORKSPACE_ENABLED.
+_REFERENTIAL_RE = re.compile(
+    r"\b(serie|series|gr[aá]fico|cuadro|dato|datos|indicador)\s+(anterior|anteriores|previ[oa]s?|de\s+antes)\b"
+    r"|\b(la|esa|esta|las|esas|estas)\s+(misma\s+|mismas\s+)?series?\b"
+    r"|\b(el|ese|este)\s+(mismo\s+)?(gr[aá]fico|cuadro|indicador)\b"
+    r"|\bgr[aá]f[ií]c(a|ala|alo|alas|alos|ar|arla|arlo|ame|amela|amelo)\b"
+    r"|\bplot(ea|éa|ear)?(la|lo)?\b"
+    r"|\bmu[eé]str(a|ame)(la|lo|las|los)\b"
+    r"|\bcomp[aá]r(a|ala|alo|alas|alos|arla|arlo)\b"
+    r"|\b(mismo|misma)\s+per[ií]odo\b"
+    # "puedes hacer lo mismo con…", "lo mismo pero anual" (seguimiento sobre la serie/gráfico activo)
+    r"|\b(hacer|haz|hagas|haga|hace)\s+lo\s+mismo\b|\blo\s+mismo\s+(pero|con|en|para)\b"
+    r"|\bvuelve\s+a\s+(mensual|trimestral|anual)\b",
+    re.IGNORECASE,
+)
+
+
+def _context_workspace_enabled() -> bool:
+    try:
+        import config
+
+        return bool(getattr(config, "CONTEXT_WORKSPACE_ENABLED", False))
+    except Exception:  # pragma: no cover
+        return False
+
+
+# Pedir un gráfico nunca es una pregunta de metodología, aunque el clasificador dude (p. ej. "grafícalo").
+_CHART_VERB_RE = re.compile(r"\bgr[aá]f\w*|\bplot\w*|\bvisualiz\w*|\bdibuj\w*", re.IGNORECASE)
+
+
+def _general_node_enabled() -> bool:
+    try:
+        import config
+
+        return bool(getattr(config, "GENERAL_NODE_ENABLED", False))
+    except Exception:  # pragma: no cover
+        return False
+
+
+def _is_referential_followup(question: str) -> bool:
+    return bool(_REFERENTIAL_RE.search(question or ""))
+
+
+_INDICATOR_MENTION_RES = {
+    "imacec": re.compile(r"\bimacec\b", re.IGNORECASE),
+    "pib": re.compile(r"\bpib\b|producto\s+interno\s+bruto", re.IGNORECASE),
+    "ahorro_externo": re.compile(r"ahorro\s+externo", re.IGNORECASE),
+}
+
+
+def _question_names_other_indicator(question: str, workspace_indicator: Any) -> bool:
+    """True si el TEXTO de la pregunta nombra un indicador distinto al del workspace.
+
+    Se mira el texto y no las entidades del clasificador: para un seguimiento como
+    "graficame la serie anterior" el pipeline rellena indicador/período por defecto
+    (p. ej. imacec, último mes) aunque el usuario no nombró ninguno.
+    """
+    workspace = str(workspace_indicator or "").strip().lower()
+    mentioned = {name for name, rx in _INDICATOR_MENTION_RES.items() if rx.search(question or "")}
+    if not workspace or not mentioned:
+        return False
+    return not any(workspace == m or workspace.startswith(m) for m in mentioned)
+
+
+def _bert_indicator_differs(classification: Any, series: Dict[str, Any]) -> bool:
+    """True si el indicador normalizado por BERT no corresponde a la serie que nombró el LLM."""
+    import unicodedata
+
+    def plain(text: Any) -> str:
+        return unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().strip().lower()
+
+    norm = getattr(classification, "normalized", None) or {}
+    bert_ind = norm.get("indicator") if isinstance(norm, dict) else None
+    bert_ind = plain(bert_ind[0] if isinstance(bert_ind, list) and bert_ind else bert_ind)
+    llm_ind = plain(series.get("indicador"))
+    if not bert_ind or not llm_ind:
+        return False
+    # PIB per cápita es otro indicador (otro cuadro, anual, USD) aunque contenga "pib": se compara con la señal
+    # per cápita del normalizador (vocabulario existente), no por inclusión de texto (PLAN_MEDIDA_PAUTA, filas 121-122).
+    try:
+        from orchestrator.normalizer.normalizer import _has_per_capita_signal
+
+        llm_pc, bert_pc = _has_per_capita_signal(None, series.get("indicador")), bert_ind == "pib_per_capita"
+        if llm_pc != bert_pc:
+            return True
+        if llm_pc and bert_pc:
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    return not (bert_ind in llm_ind or llm_ind in bert_ind)
+
+
+def _previous_workspace(state: AgentState) -> Dict[str, Any]:
+    ws = state.get("workspace")
+    if isinstance(ws, dict) and ws.get("cuadro_file"):
+        return ws
+    history = state.get("history")
+    ws = history.get("workspace") if isinstance(history, dict) else None
+    return ws if isinstance(ws, dict) and ws.get("cuadro_file") else {}
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -223,6 +328,11 @@ def make_ingest_node(memory_adapter: Any):
         }
         if user_turn_id is not None:
             next_state["user_turn_id"] = user_turn_id
+        # R3: el workspace (cuadro/series activos) sobrevive a turnos que no son de datos.
+        if _context_workspace_enabled() and isinstance(previous_agent_state, dict):
+            prev_ws = previous_agent_state.get("workspace")
+            if isinstance(prev_ws, dict) and prev_ws.get("cuadro_file"):
+                next_state["workspace"] = dict(prev_ws)
         return next_state
 
     return ingest_node
@@ -284,6 +394,9 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
 
         context_label = str(context_label or "").strip().lower()
         normalized_intent = _normalize_intent_label(intent_label)
+        # Etiquetas de BERT antes de las reglas regex: con resultado híbrido se restauran, para que
+        # las regex no influyan en la ruta ni en las etiquetas (enrutamiento híbrido sin regex).
+        bert_intent_label, bert_context_label = normalized_intent, context_label
 
         # Deterministic override for calendar/publication-date questions.
         # The ML classifier is inconsistent across indicators for the same
@@ -320,6 +433,49 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
         payload_root = _predict_payload_root(predict_raw)
         current_intents = _as_dict(payload_root.get("intents"))
         current_norm = _as_dict(payload_root.get("entities_normalized"))
+        # Un verbo de pedido ("Grafica…") etiquetado como actividad no debe pasar al contexto de la sesión.
+        _activity_clean, _had_request_word = drop_non_activity_words(current_norm.get("activity"))
+        if _had_request_word:
+            current_norm["activity"] = _activity_clean
+
+        # Override determinístico "primer dato" (req_form=earliest): las preguntas
+        # por el PRIMER valor de PIB/IMACEC deben enrutar a DATA, no a RAG. El head
+        # req_form del clasificador es muy confiable (>0.99), pero el head intent
+        # oscila entre method/value para frases como "primer IMACEC" / "primer PIB",
+        # lo que las derivaba a methodology (RAG). Enrutamos a data por la entidad
+        # req_form, no por regex sobre el texto.
+        _rf = current_intents.get("req_form") if isinstance(current_intents, dict) else None
+        _req_form_label = str((_rf or {}).get("label") if isinstance(_rf, dict) else _rf or "").strip().lower()
+        _indicator_norm = str(_first_non_empty(current_norm.get("indicator")) or "").strip().lower()
+        if (
+            normalized_intent in ("method", "other")
+            and _req_form_label == "earliest"
+            and _indicator_norm in ("pib", "imacec")
+            and not _is_calendar_intent(question)
+        ):
+            logger.info(
+                "[INTENT_NODE] Earliest override: intent '%s'->'value' (req_form=earliest, indicator=%s) for question=%r",
+                normalized_intent, _indicator_norm, question[:120],
+            )
+            normalized_intent = "value"
+
+        # Override determinístico "historia de publicación" (Rule19): preguntas
+        # como "¿desde cuándo se publica el PIB?", "¿cuándo se publicó el primer
+        # PIB?", "¿cuál es el PIB más antiguo?" o "¿qué compilaciones de
+        # referencia existen?" NO piden una cifra: piden el año de inicio y el
+        # cuadro de la BDE. Debe ir DESPUÉS del override earliest para ganarle
+        # (el head req_form=earliest las arrastraba a DATA) y el nodo RAG las
+        # responde de forma determinista con un solo enlace.
+        # Rule22 (proyecciones) comparte este override: "cuál es la proyección
+        # del PIB" tampoco pide una cifra publicada. Sin esto caería en DATA y
+        # respondería el último trimestre en vez de derivar al IPoM.
+        if _is_history_method_intent(question) or _is_projection_intent(question):
+            if normalized_intent != "method":
+                logger.info(
+                    "[INTENT_NODE] Historia/proyección override: intent '%s'->'method' for question=%r",
+                    normalized_intent, question[:120],
+                )
+            normalized_intent = "method"
 
         # Snapshot de entidades NER ANTES de cualquier mutación followup.
         # El gate out-of-scope debe juzgar la pregunta original (lo que el
@@ -423,6 +579,17 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
             elif normalized_intent == "value":
                 decision = "data"
             else:
+                # Catch-all: el intent no es method/value/other conocido. Ocurre
+                # cuando el clasificador devuelve una etiqueta fuera del conjunto
+                # esperado (p. ej. variation/share/contribution, que metric_policy
+                # sí entiende pero este árbol no) o cuando viene vacío. Degrada a
+                # fallback SIN error visible, así que se registra: es la firma de
+                # una etiqueta desconocida, no de una pregunta fuera de dominio.
+                logger.warning(
+                    "[INTENT_NODE] intent no reconocido en el árbol de ruteo -> fallback | "
+                    "intent=%r macro=%r context=%r question=%r",
+                    normalized_intent, macro_label, context_label, question[:120],
+                )
                 decision = "fallback"
 
         # Greeting gate: si la pregunta es solo un saludo, redirigimos al
@@ -443,7 +610,34 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
             prev_indicator_for_scope = _first_non_empty(prev_norm.get("indicator")) if "prev_norm" in locals() else None
         except Exception:
             prev_indicator_for_scope = None
-        if decision != "greeting" and _is_out_of_scope(
+
+        # Si el clasificador no respondió (timeout o servicio caído), NO se
+        # juzga el alcance: el gate correría con las entidades vacías y
+        # `_indicator_not_allowed({})` devuelve True, de modo que cualquier
+        # pregunta que no matchee la allowlist textual recibiría el guardrail
+        # "Esta IA responde solamente consultas del PIB e IMACEC". Preguntas
+        # legítimas como "¿y en marzo?" acaban rechazadas por una caída de
+        # infraestructura. En ese caso se deja pasar a `fallback`, donde el LLM
+        # sí recibe historial y entidades y puede intentar responder.
+        # La BLOCKLIST sí se respeta: es puramente textual (dólar, TPM, IPC,
+        # autoridades…) y no necesita entidades, así que el guardrail sigue
+        # protegiendo los temas claramente ajenos incluso durante la caída.
+        classifier_down = classification is None
+        if classifier_down:
+            if _OUT_OF_SCOPE_BLOCKLIST_RE.search(question or ""):
+                logger.warning(
+                    "[INTENT_NODE] sin clasificación, pero la consulta matchea la blocklist: "
+                    "se mantiene fuera de alcance | question=%r", question[:120],
+                )
+                decision = "out_of_scope"
+            else:
+                logger.warning(
+                    "[INTENT_NODE] sin clasificación (servicio caído o timeout): se omite el gate "
+                    "de fuera de alcance y se enruta a fallback | question=%r", question[:120],
+                )
+                decision = "fallback"
+
+        if not classifier_down and decision != "greeting" and _is_out_of_scope(
             question=question,
             current_norm=_scope_snapshot_norm,
             prev_indicator=prev_indicator_for_scope,
@@ -455,6 +649,124 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
                 question[:120],
             )
             decision = "out_of_scope"
+
+        # R5 — preguntas fuera de PIB/IMACEC → nodo general (respuesta natural del LLM).
+        # Incluye la blocklist (decisión de negocio 23-nov-2026). Los fallback ambiguos
+        # (follow-ups sin regla, clasificador caído) siguen en fallback: pueden ser de dominio.
+        if _general_node_enabled():
+            clearly_out_of_domain = (
+                macro_label in (0, "0", False)
+                or (normalized_intent in ("other", "none", "") and context_label == "standalone")
+            )
+            if decision in ("greeting", "out_of_scope") or _is_greeting(question) or (
+                decision == "fallback" and not classifier_down and clearly_out_of_domain
+            ):
+                logger.info("[INTENT_NODE] Fuera de dominio: decision=%s -> 'general' | question=%r",
+                            decision, question[:120])
+                decision = "general"
+
+        # R3 — referencia al turno anterior ("grafica la serie anterior", "compárala…"):
+        # si hay workspace guardado, se enruta a data reutilizando ese cuadro. Va al final
+        # para ganarle a fallback/general; la blocklist (dólar, TPM…) nunca reusa el cuadro.
+        reuse_workspace = False
+        prev_workspace = _previous_workspace(state) if _context_workspace_enabled() else {}
+        # Seguimiento de valor sin entidad nueva ("¿y el trimestre anterior?", "¿y en marzo?"): antes iba a
+        # fallback (LLM sin datos: "no tengo el dato en el contexto"). Con serie activa se responde con datos.
+        followup_value = (
+            context_label == "followup"
+            and normalized_intent in ("value", "")
+            and decision in ("fallback", "out_of_scope")   # "¿y en marzo?" no nombra indicador: la compuerta lo marca fuera de alcance
+            and macro_label not in (0, "0", False)            # el clasificador lo ve como tema económico
+            and not classifier_down
+        )
+        if (
+            prev_workspace
+            and (_is_referential_followup(question) or followup_value)
+            and not _OUT_OF_SCOPE_BLOCKLIST_RE.search(question or "")
+            and (decision not in ("rag",) or _CHART_VERB_RE.search(question or ""))
+            and not _question_names_other_indicator(question, prev_workspace.get("indicator"))
+        ):
+            logger.info(
+                "[INTENT_NODE] Referencia al turno anterior: decision=%s -> 'data' reutilizando cuadro=%s",
+                decision, prev_workspace.get("cuadro_name") or prev_workspace.get("cuadro_file"),
+            )
+            decision = "data"
+            context_label = "followup"
+            reuse_workspace = True
+
+        # Clasificador híbrido (sólo con el modo activo en /sync): los estados del LLM deciden la
+        # ruta según la tabla de hybrid_route.py; sin resultado del LLM se mantiene lo anterior.
+        hybrid_out: Optional[Dict[str, Any]] = None
+        fuera_tema: Optional[bool] = None   # turno sobre un tema ajeno (dólar, UF…): lo lee el turno siguiente
+        hybrid_state = state.get("hybrid") if isinstance(state.get("hybrid"), dict) else None
+        if hybrid_state and hybrid_state.get("result"):
+            try:
+                from orchestrator.classifier.hybrid import HybridResult
+                from orchestrator.classifier.hybrid import classification_for_series
+                from orchestrator.classifier.hybrid import resolve_hybrid_route
+
+                hybrid_ws = _previous_workspace(state)
+                hybrid_result = HybridResult.from_dict(hybrid_state["result"])
+                # Sin blocklist: fuera de alcance lo decide el LLM (persona + PIB queda en alcance).
+                # Turno anterior sobre un tema ajeno: en session_facts (persiste con Postgres; el checkpoint del
+                # estado del agente no conserva el contexto) y, de respaldo, en el contexto del turno anterior.
+                _prev_ctx = _as_dict(_as_dict(state.get("history")).get("context"))
+                _prev_out = bool(_prev_ctx.get("fuera_tema"))
+                if memory_adapter and session_id and hasattr(memory_adapter, "get_facts"):
+                    try:
+                        _prev_out = _prev_out or str((memory_adapter.get_facts(session_id) or {}).get("fuera_tema")) == "1"
+                    except Exception:
+                        logger.debug("[INTENT_NODE] facts de sesión no disponibles", exc_info=True)
+                hybrid_route = resolve_hybrid_route(hybrid_result, has_workspace=bool(hybrid_ws),
+                                                    workspace_indicator=(hybrid_ws or {}).get("indicator"),
+                                                    prev_out_of_scope=_prev_out,
+                                                    question=question)
+                if _prev_out:
+                    logger.info("[INTENT_NODE] turno anterior fuera de alcance (tema ajeno); regla=%s",
+                                hybrid_route.rule if hybrid_route else None)
+                fuera_tema = bool(hybrid_route is not None and hybrid_route.rule.startswith(
+                    ("1_fuera_de_alcance_tema_ajeno", "1b_fuera_de_alcance")))
+                if memory_adapter and session_id and hasattr(memory_adapter, "set_facts"):
+                    try:
+                        memory_adapter.set_facts(session_id, {"fuera_tema": "1" if fuera_tema else "0"})
+                    except Exception:
+                        logger.debug("[INTENT_NODE] no se pudo guardar fuera_tema", exc_info=True)
+                if hybrid_route is not None:
+                    logger.info("[INTENT_NODE] híbrido: decision=%s -> %s%s (regla %s)", decision,
+                                hybrid_route.decision, f"/{hybrid_route.sub}" if hybrid_route.sub else "",
+                                hybrid_route.rule)
+                    decision = hybrid_route.decision
+                    # Las reglas regex no deciden: se descartan sus cambios de etiquetas y de workspace.
+                    normalized_intent, context_label = bert_intent_label, bert_context_label
+                    reuse_workspace = bool(hybrid_route.reuse_workspace and hybrid_ws)
+                    if reuse_workspace:
+                        prev_workspace = hybrid_ws
+                        context_label = "followup"
+                    named_series = [x for x in hybrid_route.series if not x.get("referencia_sesion")]
+                    # BERT caído: la clasificación se arma con la serie del LLM (mismo normalizador).
+                    if classification is None and decision == "data" and hybrid_route.series:
+                        classification = classification_for_series(question, hybrid_route.series[0], None)
+                        normalized_intent = "value"
+                        intent_raw = classification.intent_raw
+                        predict_raw = classification.predict_raw
+                    # Una serie nombrada distinta de la que tomó BERT (BERT colapsa al primer valor):
+                    # manda la serie del LLM.
+                    elif decision == "data" and not reuse_workspace and len(named_series) == 1 \
+                            and _bert_indicator_differs(classification, named_series[0]):
+                        logger.info("[INTENT_NODE] híbrido: se usa la serie del LLM (%s) en vez de la de BERT",
+                                    named_series[0].get("indicador"))
+                        classification = classification_for_series(question, named_series[0], classification)
+                        intent_raw = classification.intent_raw
+                        predict_raw = classification.predict_raw
+                    hybrid_out = {
+                        **hybrid_state,
+                        "route": {**hybrid_route.to_dict(), "series": hybrid_route.series},
+                        "force_plot": hybrid_route.force_plot,
+                    }
+                else:
+                    hybrid_out = {**hybrid_state, "route": None, "force_plot": False}
+            except Exception:
+                logger.exception("[INTENT_NODE] resolución híbrida falló; se mantiene decision=%s", decision)
 
         if isinstance(payload_root, dict):
             payload_root["entities_normalized"] = current_norm
@@ -521,13 +833,24 @@ def make_intent_node(memory_adapter: Any, intent_store: Any = None, predict_with
             macro_label,
         )
 
-        return {
+        result: Dict[str, Any] = {
             "route_decision": decision,
             "intent": intent_envelope,
             "entities": entities,
             "intent_info": intent_info,
             "classification": classification,
         }
+        if reuse_workspace or fuera_tema is not None:
+            context = dict(state.get("context") or {})
+            if reuse_workspace:
+                context["reuse_workspace"] = True
+                result["workspace"] = dict(prev_workspace)
+            if fuera_tema is not None:
+                context["fuera_tema"] = fuera_tema
+            result["context"] = context
+        if hybrid_out is not None:
+            result["hybrid"] = hybrid_out
+        return result
 
     return intent_node
 

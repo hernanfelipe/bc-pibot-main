@@ -1,0 +1,20 @@
+  # --- Traspaso correcciones QA dic-2026: agregar al final de data: (no cambiar BDE_USER/BCCH_USER de PROD) ---
+  ADMIN_SYNC_USER: "adminpibot"
+  ADMIN_AUTH_ENABLED: "0"          # 0 = /sync sin login (protegido por red/ingress)
+  SYNC_WORKERS: "3"
+  BDE_MAX_RPS: "3"
+  BDE_MAX_REQUESTS_RUN: "1200"
+  BDE_MAX_REQUESTS_DAY: "3000"
+  BDE_THROTTLE_RETRIES: "3"
+  BDE_COOLDOWN_S: "30"
+  MAINTENANCE_MODE: "0"
+  # Funcionalidad verificada (todas en 1, como en el ambiente de pruebas E2E):
+  CLASSIFIER_HYBRID_ENABLED: "1"   # también se puede cambiar en caliente desde /sync → Clasificador
+  UI_EVENTS_ENABLED: "1"
+  CHART_TOOLS_ENABLED: "1"
+  INSPECT_VIEW_ENABLED: "1"
+  CONTEXT_WORKSPACE_ENABLED: "1"
+  GENERAL_NODE_ENABLED: "1"
+  ANALYSES_ENABLED: "1"
+  ANALYSES_MIN_SCORE: "0.5"
+  FORECAST_TOOLS_ENABLED: "0"

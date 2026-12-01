@@ -7,7 +7,9 @@ dependen de estado ni de servicios externos.
 from __future__ import annotations
 
 import calendar
+import math
 import re
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -225,6 +227,16 @@ def build_target_series_url(
     def _extract_row_year(row: Dict[str, Any]) -> Optional[str]:
         return _extract_year_local(row.get("date") or row.get("period"))
 
+    def _series_is_seasonally_adjusted(sid: Any) -> bool:
+        """Detecta si la serie es desestacionalizada (SA) a partir del id BCCh.
+
+        El penúltimo token del id (antes de la frecuencia) es el flag de
+        estacionalidad: '1' = desestacionalizada (SA), '0' = original (NSA).
+        Ej.: F032.IMC.IND.Z.Z.EP18.Z.Z.1.M → SA; ...Z.Z.0.M → NSA.
+        """
+        tokens = str(sid or "").split(".")
+        return len(tokens) >= 2 and tokens[-2] == "1"
+
     period_values = period or []
     requested_start_year = _extract_year_local(period_values[0]) if period_values else None
     requested_end_year = _extract_year_local(period_values[-1]) if period_values else None
@@ -254,7 +266,17 @@ def build_target_series_url(
     is_earliest_request = str(date_direction or "").strip().lower() == "earliest"
     if is_earliest_request and observed_start_year:
         requested_start_year = observed_start_year
-        requested_end_year = observed_start_year
+        # cbFechaTermino debe ser el período actual del sistema para abrir el rango
+        # completo (primer dato → hoy), no un año fijo del pasado. Si por alguna
+        # razón el año actual fuese anterior al primer dato observado, se cae al
+        # último año observado como término válido.
+        current_year = str(datetime.now().year)
+        if (
+            observed_start_year_num is not None
+            and int(current_year) < observed_start_year_num
+        ):
+            current_year = observed_end_year or observed_start_year
+        requested_end_year = current_year
 
     use_observed_end = req == "latest" and not is_contribution_link
 
@@ -312,6 +334,20 @@ def build_target_series_url(
         resolved_calc_mode = "yoy"
         calc_param = "YTYPCT"
 
+    # Para consultas del PRIMER dato (date_direction='earliest') el cbCalculo del
+    # enlace debe reflejar la métrica publicada por el BCCh según la estacionalidad
+    # de la serie, con independencia del calc_mode inferido aguas arriba:
+    #   - Series desestacionalizadas (SA)   → variación período anterior (PCT).
+    #   - Series no desestacionalizadas (NSA) → variación interanual (YTYPCT).
+    # Así el valor mostrado en el cuadro coincide con el de la respuesta de texto.
+    if is_earliest_request and not is_contribution_link:
+        if _series_is_seasonally_adjusted(series_id):
+            resolved_calc_mode = "prev_period"
+            calc_param = "PCT"
+        else:
+            resolved_calc_mode = "yoy"
+            calc_param = "YTYPCT"
+
     def _has_requested_calc_value(rows: List[Dict[str, Any]], mode: str) -> bool:
         if mode == "yoy":
             candidate_keys = ("yoy", "yoy_pct")
@@ -327,7 +363,10 @@ def build_target_series_url(
                     return True
         return False
 
-    if calc_param and observations is not None:
+    # No degradar a NONE en consultas del primer dato: el cuadro debe abrirse con
+    # el cbCalculo de la tabla aunque el primer período no tenga variación (esta
+    # aparece en los períodos siguientes, dentro del mismo rango hasta el año actual).
+    if calc_param and observations is not None and not is_earliest_request:
         if not _has_requested_calc_value(observations, resolved_calc_mode):
             calc_param = "NONE"
 
@@ -397,9 +436,17 @@ def build_target_series_url(
         except Exception:
             pass
 
+    # id5/idSerie identifican una serie puntual y solo corresponden cuando el
+    # enlace apunta al VALOR BASE/NONE de esa serie. Cuando la respuesta cita una
+    # variación derivada (YTYPCT interanual o PCT respecto al período anterior),
+    # el cuadro debe abrirse con el cálculo aplicado a nivel de cuadro y SIN
+    # idSerie, para que el valor mostrado sea el porcentaje citado (no el nivel).
+    is_derived_calc = calc_param in {"YTYPCT", "PCT"}
+    include_series_identity = not is_contribution_link and not is_derived_calc
+
     separator = "&" if "?" in str(source_url) else "?"
     query_parts: List[str] = []
-    if not is_contribution_link:
+    if include_series_identity:
         query_parts.extend([f"id5=SI", f"idSerie={series_id}"])
     if start_year:
         query_parts.append(f"cbFechaInicio={start_year}")
@@ -409,7 +456,71 @@ def build_target_series_url(
         query_parts.append(f"cbFrecuencia={frequency_param}")
     if calc_param:
         query_parts.append(f"cbCalculo={calc_param}")
-    if is_contribution_link:
+    # cbFechaBase= debe ir SIEMPRE al final (aunque quede vacío) cuando el enlace
+    # usa un cálculo derivado (YTYPCT/PCT) o es un cuadro de contribución.
+    if is_contribution_link or is_derived_calc:
         query_parts.append("cbFechaBase=")
 
     return f"{source_url}{separator}{'&'.join(query_parts)}"
+
+
+# ---------------------------------------------------------------------------
+# Formato de montos (dinero)
+# ---------------------------------------------------------------------------
+
+# Máximo de decimales para montos menores que 1 (ver format_money_amount).
+_MONEY_SMALL_MAX_DECIMALS = 6
+
+
+def format_money_amount(value: Any, unit: str = "") -> str:
+    """Formatea un monto en formato español, SIEMPRE en la unidad del cuadro.
+
+    Regla de decimales:
+      · monto >= 1  → UN (1) decimal aproximado ("339.977,7", "158.622,9").
+      · monto <  1  → los decimales necesarios para mostrar la primera cifra
+        significativa (hasta ``_MONEY_SMALL_MAX_DECIMALS``), porque un decimal
+        dejaría el PIB de 1960 en "0,0", que no informa nada.
+
+    NO se cambia la escala de la unidad: si el cuadro está en "miles de millones
+    de pesos", el monto se reporta en miles de millones de pesos. (Una versión
+    previa bajaba a "millones" cuando el monto era diminuto; se descartó porque
+    la unidad debe ser siempre la del cuadro publicado.)
+
+    Ejemplos:
+        >>> format_money_amount(0.00463221)
+        '0,005'
+        >>> format_money_amount(158622.902852)
+        '158.622,9'
+    """
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        return ""
+
+    if amount != 0 and abs(amount) < 1:
+        # Decimales hasta la primera cifra significativa.
+        exponent = math.floor(math.log10(abs(amount)))
+        decimals = min(-exponent, _MONEY_SMALL_MAX_DECIMALS)
+    else:
+        decimals = 1
+
+    formatted = f"{amount:,.{decimals}f}"
+    return formatted.replace(",", "\x00").replace(".", ",").replace("\x00", ".")
+
+
+def unit_from_cuadro_name(cuadro_name: str) -> str:
+    """Extrae la unidad monetaria/de medida desde el nombre del cuadro BDE."""
+    lower = str(cuadro_name or "").lower()
+    if "miles de millones de pesos encadenados" in lower:
+        return "miles de millones de pesos encadenados"
+    if "miles de millones de pesos" in lower:
+        return "miles de millones de pesos"
+    if "millones de dolares" in lower or "millones de dólares" in lower:
+        return "millones de dólares"
+    if "usd" in lower:
+        return "USD"
+    if "millones de pesos" in lower:
+        return "millones de pesos"
+    if "porcentaje del pib" in lower or "% del pib" in lower:
+        return "% del PIB"
+    return ""

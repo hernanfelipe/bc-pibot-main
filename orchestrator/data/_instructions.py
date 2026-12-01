@@ -45,7 +45,11 @@ import unicodedata
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from orchestrator.data._helpers import build_target_series_url
+from orchestrator.data._helpers import (
+    build_target_series_url,
+    format_money_amount,
+    unit_from_cuadro_name,
+)
 from orchestrator.data._tools import _canonicalize_period_token, _safe_float
 
 
@@ -346,8 +350,13 @@ def _is_participation_level_query(question: str, observations: Dict[str, Any]) -
     return True
 
 
-def _is_level_only_query(question: str, entities_ctx: Dict[str, Any]) -> bool:
+def _is_level_only_query(question: str, entities_ctx: Dict[str, Any],
+                         observations: Optional[Dict[str, Any]] = None) -> bool:
     """True si el usuario pregunta por el NIVEL (no variación) de una serie.
+
+    Con el clasificador híbrido activo decide ``measure.resolve_measure`` (PLAN_MEDIDA_PAUTA): nivel sólo si se
+    pide ("nivel", "cuánto fue/es"), precios corrientes, per cápita o el cuadro no tiene variación. Sin regex.
+    Con el híbrido apagado se mantiene la jerarquía anterior:
 
     Jerarquía de decisión:
       1. Override léxico de variación → False.
@@ -356,6 +365,21 @@ def _is_level_only_query(question: str, entities_ctx: Dict[str, Any]) -> bool:
       4. Señal semántica del clasificador (intent_cls=value con calc_mode neutro) → True.
       5. Fallback léxico estricto ("nivel de/del X") → True.
     """
+    if entities_ctx.get("hybrid_active"):
+        from types import SimpleNamespace
+
+        from orchestrator.data.view import resolve_measure
+
+        series = [{"tipo_calculo": entities_ctx.get("tipo_calculo")}] if entities_ctx.get("tipo_calculo") else []
+        ent = SimpleNamespace(**{k: entities_ctx.get(k) for k in ("price_ent", "price", "indicator_ent",
+                                                                  "activity_ent", "calc_mode_cls")})
+        metric_exists = None
+        if isinstance(observations, dict):
+            from orchestrator.data.view import metric_exists_fn
+
+            metric_exists = metric_exists_fn(observations)
+        return resolve_measure(ent, series, metric_exists).is_level
+
     text = str(question or "")
     text_norm = unicodedata.normalize("NFKD", text.lower())
     text_norm = "".join(ch for ch in text_norm if not unicodedata.combining(ch))
@@ -680,6 +704,20 @@ def _build_incomplete_period_instruction(
                 f"El último dato disponible corresponde a {latest_label}.' "
                 f"Luego USA get_series_data para obtener la cifra de {latest_label} y entrégala."
             )
+
+    # Si el usuario pidió un SUB-PERÍODO puntual (un trimestre/mes concreto, p.ej.
+    # "primer trimestre 2026") y ese período SÍ está disponible, NO corresponde el
+    # aviso de "año no cerrado": se pidió el trimestre, no el año completo. El token
+    # de un sub-período tiene granularidad fina (len>4: '2026-Q1'/'2026-01'),
+    # mientras que un año es 'YYYY' (len 4). Un rango que abarca el año completo
+    # produce start≠end (Q1..Q4) y no entra aquí.
+    period_values = entities_ctx.get("period_ent") or []
+    if isinstance(period_values, list) and period_values:
+        start_tok = _canonicalize_period_token(freq_code, period_values[0]) or ""
+        end_tok = _canonicalize_period_token(freq_code, period_values[-1]) or ""
+        is_specific_subperiod = bool(start_tok) and start_tok == end_tok and len(start_tok) > 4
+        if is_specific_subperiod and start_tok <= latest_period:
+            return None
 
     requested_year = _extract_requested_year(entities_ctx, question)
     if requested_year:
@@ -1226,10 +1264,10 @@ def _build_contribution_ranking_polarity_instruction(
     except ValueError:
         top_n = 3
     top_n_rule = (
-        f"REGLA DE TOP-{top_n} POR GRUPO (OBLIGATORIA): lista EXACTAMENTE {top_n} actividades en "
-        f"el grupo principal (las {top_n} de mayor valor absoluto con el signo correspondiente). "
-        f"En el grupo de rebate/contrario, lista EXACTAMENTE {top_n} actividades si existen; si el "
-        f"cuadro tiene menos de {top_n} con ese signo, usa todas las disponibles. "
+        f"REGLA DE TOP-{top_n} POR GRUPO (OBLIGATORIA): en CADA grupo lista las {top_n} actividades de "
+        f"mayor valor absoluto CON EL SIGNO DEL GRUPO. Si el ranking tiene menos de {top_n} con ese signo, "
+        "lista SOLO las que existan (puede ser una sola, p. ej. 'La actividad que más incidió en la caída fue "
+        "Minería **-1,9pp**.'); NUNCA completes un grupo con actividades del signo contrario. "
         f"PROHIBIDO listar más de {top_n} actividades en cualquier grupo. "
         "No uses 'entre otras', 'además', ni enumeraciones extensas."
     )
@@ -1757,6 +1795,14 @@ def _build_earliest_data_instruction(
             extras = []
             if value is not None:
                 extras.append(f"value={value}")
+                # Monto ya formateado en la unidad del cuadro: sin esto el LLM
+                # copia el crudo y produce cifras ilegibles como
+                # "0,00463221 miles de millones de pesos" para el PIB de 1960.
+                money_unit = unit_from_cuadro_name(observations.get("cuadro_name") or "")
+                if money_unit:
+                    money_text = format_money_amount(value, money_unit)
+                    if money_text:
+                        extras.append(f'value_formateado="{money_text} {money_unit}"')
             if yoy is not None:
                 extras.append(f"yoy_pct={yoy}")
             if pct is not None:

@@ -35,6 +35,7 @@ from orchestrator.data._instructions import (
     _resolve_requested_frequency,
     _VARIATION_REQUEST_RE,
 )
+from orchestrator.data._helpers import format_money_amount, unit_from_cuadro_name
 from orchestrator.data._tools import _canonicalize_period_token, _safe_float
 
 logger = logging.getLogger(__name__)
@@ -44,26 +45,18 @@ logger = logging.getLogger(__name__)
 # Helpers de nivel
 # ---------------------------------------------------------------------------
 
-def _format_level_value(value: float) -> str:
-    """Formatea valor numérico a formato español (miles con '.', sin decimales)."""
-    rounded = int(round(float(value)))
-    return f"{rounded:,}".replace(",", ".")
+def _format_level_value(value: float, unit: str = "") -> str:
+    """Formatea un monto en formato español (1 decimal; más si es < 1).
+
+    Antes redondeaba a entero, lo que anulaba los montos pequeños (el PIB de
+    1960 quedaba en "0"). Delega en ``format_money_amount``, que NO cambia la
+    escala de la unidad: el monto se reporta siempre en la unidad del cuadro.
+    """
+    return format_money_amount(value, unit)
 
 
-def _unit_from_cuadro_name(cuadro_name: str) -> str:
-    """Extrae la unidad monetaria/de medida desde el nombre del cuadro BDE."""
-    lower = str(cuadro_name or "").lower()
-    if "miles de millones de pesos encadenados" in lower:
-        return "miles de millones de pesos encadenados"
-    if "miles de millones de pesos" in lower:
-        return "miles de millones de pesos"
-    if "millones de dolares" in lower or "millones de dólares" in lower:
-        return "millones de dólares"
-    if "usd" in lower:
-        return "USD"
-    if "millones de pesos" in lower:
-        return "millones de pesos"
-    return ""
+# Fuente única en _helpers; se mantiene el alias por compatibilidad interna.
+_unit_from_cuadro_name = unit_from_cuadro_name
 
 
 # ---------------------------------------------------------------------------
@@ -206,11 +199,28 @@ def _pick_level_target_series(
                 return s
 
     # 6. PIB total (nominal / "a cuánto asciende").
+    #    Reconoce el agregado, incluyendo la serie de precios corrientes
+    #    ("PIB a precios corrientes") y el volumen encadenado ("PIB volumen…").
+    #    _filter_series_by_entities ya dejó solo la serie del price/seasonality
+    #    pedido, por lo que "pib …" no es ambiguo entre co/enc.
     if "pib" in text_norm or indicator_ent == "pib":
         for s in series_list:
             st = _norm(s.get("short_title"))
-            if st == "pib" or st.startswith("producto interno bruto"):
+            if st == "pib" or st.startswith("producto interno bruto") or st.startswith("pib "):
                 return s
+
+    # 7. Agregado por descarte: en un cuadro NO desglosado por actividad
+    #    (has_activity=0), si el filtrado dejó exactamente UNA serie y la
+    #    consulta es de PIB, esa serie ES el nivel objetivo. Cubre cuadros
+    #    regionales cuya serie se titula por región (p.ej. "Región de Atacama").
+    classification = observations.get("classification")
+    has_activity = (classification or {}).get("has_activity") if isinstance(classification, dict) else None
+    if (
+        len(series_list) == 1
+        and has_activity == 0
+        and ("pib" in text_norm or indicator_ent == "pib")
+    ):
+        return series_list[0]
 
     return None
 
@@ -234,7 +244,7 @@ def _precompute_level_answer(
     Returns:
         Tupla (texto_respuesta, {series_id, frequency}), o None si no aplica.
     """
-    if not _is_level_only_query(question, entities_ctx):
+    if not _is_level_only_query(question, entities_ctx, observations):
         return None
     series = _pick_level_target_series(question, entities_ctx, observations)
     if not series:
@@ -275,8 +285,8 @@ def _precompute_level_answer(
     if value is None:
         return None
 
-    value_text = _format_level_value(value)
-    unit = _unit_from_cuadro_name(observations.get("cuadro_name") or "")
+    unit = unit_from_cuadro_name(observations.get("cuadro_name") or "")
+    value_text = format_money_amount(value, unit)
     period_label = target_period if freq == "A" else _natural_period_label(target_period, freq)
 
     def _norm(v: Any) -> str:
@@ -388,7 +398,7 @@ def _build_level_prefetch_messages(
     if str(entities_ctx.get("date_direction") or "").strip().lower() == "earliest":
         logger.info("[DATA_RESPONSE] level_prefetch skipped (date_direction=earliest)")
         return None
-    if not _is_level_only_query(question, entities_ctx):
+    if not _is_level_only_query(question, entities_ctx, observations):
         return None
     # Rangos históricos requieren trayectoria yoy año por año, no un nivel puntual.
     if _is_historical_pib_range(question, entities_ctx):

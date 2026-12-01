@@ -1,0 +1,77 @@
+[
+  {
+    "id": "imacec_nivel_y_variacion",
+    "area": "actividad",
+    "titulo": "IMACEC: nivel y variación",
+    "aliases": ["imacec", "indicador mensual de actividad economica", "actividad mensual"],
+    "cuadro_id": "imacec_volumen_a_precios_del_ano_anterior_encadenado_series_empalmadas_promedio_2018_100",
+    "series": {"F032.IMC.IND.Z.Z.EP18.Z.Z.0.M": {"name": "Imacec", "axis": 0}},
+    "notes": "El IMACEC es mensual: si se pide otra frecuencia se responde con la serie mensual. Por defecto se informa la variación respecto de igual mes del año anterior; 'variación mensual' o la serie desestacionalizada implican variación respecto del mes anterior. Los valores de variación ya vienen en porcentaje: no reescalar.",
+    "notes_source": [
+      "rules/post_classifier.py::Rule03_ValidacionPeriodoIMACEC.force_monthly",
+      "rules/post_classifier.py::Rule02_VariacionesDesest.natural_freq_is_prev_period",
+      "rules/post_classifier.py::Rule02_VariacionesDesest.sa_implies_prev_period",
+      "orchestrator/data/_instructions.py::_build_value_no_rescale_instruction"
+    ],
+    "default_spec": {"chart": {"type": "line", "position": "overlay", "title": "IMACEC"}, "frequency": "M", "metric": "value"}
+  },
+  {
+    "id": "pib_trimestral",
+    "area": "actividad",
+    "titulo": "PIB trimestral: crecimiento",
+    "aliases": ["pib trimestral", "crecimiento del pib", "producto interno bruto", "crecimiento de la economia"],
+    "cuadro_id": "pib_por_actividad_economica_volumen_a_precios_ano_anterior_encadenado_series_empalmadas_referencia_2018_miles_de_millones_de_pesos_encadenados",
+    "series": {"F032.PIB.FLU.R.CLP.EP18.Z.Z.0.T": {"name": "PIB", "axis": 0}},
+    "notes": "No existe PIB mensual: una consulta mensual se responde con el último trimestre. Por defecto se informa la variación respecto de igual período del año anterior; la serie desestacionalizada implica variación respecto del trimestre anterior.",
+    "notes_source": [
+      "rules/post_classifier.py::Rule04_CrecimientoPIB.redirect_pib_monthly_to_quarterly",
+      "rules/post_classifier.py::Rule21_PibAgregadoDefaultYoY",
+      "rules/post_classifier.py::Rule02_VariacionesDesest.sa_implies_prev_period"
+    ],
+    "default_spec": {"chart": {"type": "column", "position": "overlay", "title": "PIB: variación anual"}, "frequency": "T", "metric": "yoy_pct"}
+  },
+  {
+    "id": "pib_regional",
+    "area": "regional",
+    "titulo": "PIB regional trimestral",
+    "aliases": ["pib regional", "pib por region", "pib de la region", "crecimiento regional"],
+    "cuadro_id": "pib_trimestral_por_region_volumen_a_precios_del_ano_anterior_encadenado_series_empalmadas_referencia_2018_miles_de_millones_de_pesos_encadenados",
+    "series": {
+      "F032.PIB.FLU.R.CLP.EP18.Z.Z.0.T": {"name": "PIB", "axis": 0},
+      "F035.PIB.FLU.R.CLP.2018.Z.Z.Z.13.0.T": {"name": "Región Metropolitana de Santiago", "axis": 0}
+    },
+    "notes": "Para una región específica sin métrica explícita se informa la variación respecto de igual período del año anterior, no el nivel. Para 'qué región creció más o menos' se ordenan las regiones por esa variación.",
+    "notes_source": [
+      "rules/post_classifier.py::Rule14_PibRegionalDefaultYoY.force_yoy",
+      "rules/post_classifier.py::Rule17_PibRegionalRanking"
+    ],
+    "default_spec": {"chart": {"type": "line", "position": "overlay", "title": "PIB regional: variación anual"}, "frequency": "T", "metric": "yoy_pct"}
+  },
+  {
+    "id": "ahorro_externo",
+    "area": "cuentas_nacionales",
+    "titulo": "Ahorro externo (porcentaje del PIB)",
+    "aliases": ["ahorro externo"],
+    "cuadro_id": "ahorro_externo_referencia_2018_porcentaje_del_pib",
+    "series": {"F033.AEX.PPI.N.Z.2018.0.T": {"name": "Ahorro externo (% del PIB)", "axis": 0}},
+    "notes": "El ahorro externo es un indicador propio de las cuentas nacionales (cuadro CCNN2018_M3), no un componente de la inversión. En este cuadro se expresa como porcentaje del PIB.",
+    "notes_source": [
+      "orchestrator/graph/nodes/data.py::_build_search_kwargs (comentario ahorro externo)"
+    ],
+    "default_spec": {"chart": {"type": "column", "position": "overlay", "title": "Ahorro externo (% del PIB)"}, "frequency": "T", "metric": "value"}
+  },
+  {
+    "id": "pib_per_capita",
+    "area": "actividad",
+    "titulo": "PIB per cápita (dólares)",
+    "aliases": ["pib per capita", "pib por habitante", "producto per capita"],
+    "cuadro_id": "pib_per_capita_referencia_2018_usd",
+    "series": {"F032.PIB.PP.Z.USD.2018.Z.Z.0.A": {"name": "PIB per cápita (USD)", "axis": 0}},
+    "notes": "Per cápita es un modificador del indicador, no una actividad económica. El PIB per cápita es anual y está expresado en dólares.",
+    "notes_source": [
+      "orchestrator/graph/nodes/data.py::_build_search_kwargs (comentario per cápita)",
+      "orchestrator/data/_instructions.py::_build_special_query_mapping_instruction"
+    ],
+    "default_spec": {"chart": {"type": "line", "position": "overlay", "title": "PIB per cápita (USD)"}, "frequency": "A", "metric": "value"}
+  }
+]

@@ -29,3 +29,4 @@ langgraph-checkpoint-postgres>=3.0.2
 dateparser>=1.2.2
 fastapi>=0.115
 uvicorn[standard]>=0.30
+pypdf>=7.2.0

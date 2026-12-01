@@ -30,6 +30,7 @@ def _coerce_agent_state(value: Any) -> Optional[AgentState]:
         "user_turn_id",
         "history_text",
         "output",
+        "workspace",
     }
     for key in allowed:
         if key in value:
@@ -68,6 +69,7 @@ def _snapshot_agent_state(state: AgentState) -> Dict[str, Any]:
         "user_turn_id": state.get("user_turn_id"),
         "history_text": state.get("history_text"),
         "output": state.get("output"),
+        "workspace": copy.deepcopy(state.get("workspace")) if isinstance(state.get("workspace"), dict) else None,
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
     history = state.get("history")

@@ -586,7 +586,7 @@
       {"id": "F033.CND.RPA.N.Z.EP18.0.A", "short_title": "Bienes no durables", "classification": {}, "long_title": "Consumo de bienes no durables"},
       {"id": "F033.CSE.RPA.N.Z.EP18.0.A", "short_title": "Servicios", "classification": {}, "long_title": "Consumo de servicios"},
       {"id": "F033.COG.RPA.N.Z.EP18.0.A", "short_title": "Consumo Gobierno", "classification": {"investment": "consumo_gobierno"}, "long_title": "Consumo de gobierno"},
-      {"id": "F033.FBK.RPA.N.Z.EP18.0.A", "short_title": "Formación bruta de capital", "classification": {"investment": "inversion"}, "long_title": "Formación bruta de capital"},
+      {"id": "F033.VAX.RPA.N.Z.EP18.0.A", "short_title": "Variación de existencias", "classification": {}, "long_title": "Variación de existencias"},
       {"id": "F033.FKF.RPA.N.Z.EP18.0.A", "short_title": "Formación bruta de capital fijo", "classification": {"investment": "inversion_fijo"}, "long_title": "Formación bruta de capital fijo"},
       {"id": "F033.FKK.RPA.N.Z.EP18.0.A", "short_title": "Construcción y otras obras", "classification": {}, "long_title": "Formación bruta de capital fijo en construcción y otras obras"},
       {"id": "F033.FKO.RPA.N.Z.EP18.0.A", "short_title": "Maquinaria y equipo", "classification": {}, "long_title": "Formación bruta de capital fijo en maquinaria y equipo"},
@@ -619,23 +619,23 @@
     "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN2018_G1_DES",
     "series": [
       {"id": "F032.PIB.FLU.N.CLP.EP18.Z.Z.1.T", "short_title": "Producto Interno Bruto", "classification": {"indicator": "pib"}, "long_title": "Producto Interno Bruto a precios corrientes desestacionalizado"},
-      {"id": "F033.DDI.FLU.N.CLP.EP18.3.T", "short_title": "Demanda interna", "classification": {"investment": "demanda_interna"}, "long_title": "Demanda interna a precios corrientes desestacionalizado"},
-      {"id": "F033.CTO.FLU.N.CLP.EP18.3.T", "short_title": "Consumo total", "classification": {}, "long_title": "Consumo total a precios corrientes desestacionalizado"},
-      {"id": "F033.CPR.FLU.N.CLP.EP18.3.T", "short_title": "Consumo de hogares e IPSFL", "classification": {"investment": "consumo"}, "long_title": "Consumo de hogares e IPSFL a precios corrientes desestacionalizado"},
-      {"id": "F033.CDU.FLU.N.CLP.EP18.3.T", "short_title": "Bienes durables", "classification": {}, "long_title": "Bienes durables a precios corrientes desestacionalizado"},
-      {"id": "F033.CND.FLU.N.CLP.EP18.3.T", "short_title": "Bienes no durables", "classification": {}, "long_title": "Bienes no durables a precios corrientes desestacionalizado"},
-      {"id": "F033.CSE.FLU.N.CLP.EP18.3.T", "short_title": "Servicios", "classification": {}, "long_title": "Servicios a precios corrientes desestacionalizado"},
-      {"id": "F033.COG.FLU.N.CLP.EP18.3.T", "short_title": "Consumo Gobierno", "classification": {"investment": "consumo_gobierno"}, "long_title": "Consumo Gobierno a precios corrientes desestacionalizado"},
-      {"id": "F033.FKF.FLU.N.CLP.EP18.3.T", "short_title": "Formación bruta de capital fijo", "classification": {"investment": "inversion_fijo"}, "long_title": "Formación bruta de capital fijo a precios corrientes desestacionalizado"},
-      {"id": "F033.FKK.FLU.N.CLP.EP18.3.T", "short_title": "Construcción y otras obras", "classification": {}, "long_title": "Construcción y otras obras a precios corrientes desestacionalizado"},
-      {"id": "F033.FKO.FLU.N.CLP.EP18.3.T", "short_title": "Maquinaria y Equipo", "classification": {}, "long_title": "Maquinaria y Equipo a precios corrientes desestacionalizado"},
-      {"id": "F033.XBS.FLU.N.CLP.EP18.3.T", "short_title": "Exportaciones de bienes y servicios", "classification": {"investment": "exportacion"}, "long_title": "Exportaciones de bienes y servicios a precios corrientes desestacionalizado"},
+      {"id": "F033.DDI.FLU.N.CLP.EP18.1.T", "short_title": "Demanda interna", "classification": {"investment": "demanda_interna"}, "long_title": "Demanda interna a precios corrientes desestacionalizado"},
+      {"id": "F033.CTO.FLU.N.CLP.EP18.1.T", "short_title": "Consumo total", "classification": {}, "long_title": "Consumo total a precios corrientes desestacionalizado"},
+      {"id": "F033.CPR.FLU.N.CLP.EP18.1.T", "short_title": "Consumo de hogares e IPSFL", "classification": {"investment": "consumo"}, "long_title": "Consumo de hogares e IPSFL a precios corrientes desestacionalizado"},
+      {"id": "F033.CDU.FLU.N.CLP.EP18.1.T", "short_title": "Bienes durables", "classification": {}, "long_title": "Bienes durables a precios corrientes desestacionalizado"},
+      {"id": "F033.CND.FLU.N.CLP.EP18.1.T", "short_title": "Bienes no durables", "classification": {}, "long_title": "Bienes no durables a precios corrientes desestacionalizado"},
+      {"id": "F033.CSE.FLU.N.CLP.EP18.1.T", "short_title": "Servicios", "classification": {}, "long_title": "Servicios a precios corrientes desestacionalizado"},
+      {"id": "F033.COG.FLU.N.CLP.EP18.1.T", "short_title": "Consumo Gobierno", "classification": {"investment": "consumo_gobierno"}, "long_title": "Consumo Gobierno a precios corrientes desestacionalizado"},
+      {"id": "F033.FKF.FLU.N.CLP.EP18.1.T", "short_title": "Formación bruta de capital fijo", "classification": {"investment": "inversion_fijo"}, "long_title": "Formación bruta de capital fijo a precios corrientes desestacionalizado"},
+      {"id": "F033.FKK.FLU.N.CLP.EP18.1.T", "short_title": "Construcción y otras obras", "classification": {}, "long_title": "Construcción y otras obras a precios corrientes desestacionalizado"},
+      {"id": "F033.FKO.FLU.N.CLP.EP18.1.T", "short_title": "Maquinaria y Equipo", "classification": {}, "long_title": "Maquinaria y Equipo a precios corrientes desestacionalizado"},
+      {"id": "F033.XBS.FLU.N.CLP.EP18.1.T", "short_title": "Exportaciones de bienes y servicios", "classification": {"investment": "exportacion"}, "long_title": "Exportaciones de bienes y servicios a precios corrientes desestacionalizado"},
       {"id": "F033.XBI.FLU.N.CLP.2018.1.T", "short_title": "Exportación bienes", "classification": {"investment": "exportacion"}, "long_title": "Exportación bienes a precios corrientes desestacionalizado"},
       {"id": "F033.XAP.FLU.N.CLP.2018.1.T", "short_title": "Agropecuario-silvícola-pesca", "classification": {}, "long_title": "Agropecuario-silvícola-pesca a precios corrientes desestacionalizado"},
       {"id": "F033.XMI.FLU.N.CLP.2018.1.T", "short_title": "Minería", "classification": {}, "long_title": "Minería a precios corrientes desestacionalizado"},
       {"id": "F033.XIN.FLU.N.CLP.2018.1.T", "short_title": "Industria", "classification": {}, "long_title": "Industria a precios corrientes desestacionalizado"},
       {"id": "F033.XSE.FLU.N.CLP.2018.1.T", "short_title": "Exportación servicios", "classification": {}, "long_title": "Exportación servicios a precios corrientes desestacionalizado"},
-      {"id": "F033.IBS.FLU.N.CLP.EP18.3.T", "short_title": "Importaciones de bienes y servicios", "classification": {"investment": "importacion"}, "long_title": "Importaciones de bienes y servicios a precios corrientes desestacionalizado"},
+      {"id": "F033.IBS.FLU.N.CLP.EP18.1.T", "short_title": "Importaciones de bienes y servicios", "classification": {"investment": "importacion"}, "long_title": "Importaciones de bienes y servicios a precios corrientes desestacionalizado"},
       {"id": "F033.IBI.FLU.N.CLP.2018.1.T", "short_title": "Importación bienes", "classification": {}, "long_title": "Importación bienes a precios corrientes desestacionalizado"},
       {"id": "F033.IAP.FLU.N.CLP.2018.1.T", "short_title": "Agropecuario-silvícola-pesca", "classification": {}, "long_title": "Agropecuario-silvícola-pesca a precios corrientes desestacionalizado"},
       {"id": "F033.IMI.FLU.N.CLP.2018.1.T", "short_title": "Minería", "classification": {}, "long_title": "Minería a precios corrientes desestacionalizado"},
@@ -2221,6 +2221,91 @@
       {"id": "F033.DIR.FLU.R.CLP.HIST18.0.A", "short_title": "Resto demanda interna", "classification": {"investment": "resto_demanda_interna"}, "long_title": "Resto demanda interna"},
       {"id": "F033.XBS.FLU.R.CLP.HIST18.0.A", "short_title": "Exportaciones de bienes y servicios", "classification": {"investment": "exportacion"}, "long_title": "Exportaciones de bienes y servicios"},
       {"id": "F033.IBS.FLU.R.CLP.HIST18.0.A", "short_title": "Importaciones de bienes y servicios", "classification": {"investment": "importacion"}, "long_title": "Importaciones de bienes y servicios"}
+    ]
+  },
+  "Gasto del producto interno bruto, información histórica, a precios corrientes, anual desde 1960 (miles de millones de pesos)": {
+    "classification": {
+      "indicator": "pib",
+      "calc_mode": ["original", "prev_period", "yoy"],
+      "seasonality": "nsa",
+      "frequency": "a",
+      "price": "co",
+      "has_activity": 0,
+      "has_region": 0,
+      "has_investment": [1, 0],
+      "hist": 1
+    },
+    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN_HIST18_CORR/637854521469707003",
+    "series": [
+      {"id": "F032.PIB.FLU.N.CLP.HIST18.Z.Z.0.A", "short_title": "PIB", "classification": {"indicator": "pib"}, "long_title": "Producto Interno Bruto a precios corrientes, serie histórica, referencia 2018"},
+      {"id": "F033.DDI.FLU.N.CLP.HIST18.0.A", "short_title": "Demanda interna", "classification": {"investment": "demanda_interna"}, "long_title": "Demanda Interna a precios corrientes, serie histórica, referencia 2018"},
+      {"id": "F033.FKF.FLU.N.CLP.HIST18.0.A", "short_title": "Formación bruta de capital fijo", "classification": {"investment": "inversion_fijo"}, "long_title": "Formación bruta capital fijo a precios corrientes, serie histórica, referencia 2018"},
+      {"id": "F033.DIR.FLU.N.CLP.HIST18.0.A", "short_title": "Resto demanda interna", "classification": {"investment": "resto_demanda_interna"}, "long_title": "Resto demanda interna a precios corrientes, serie histórica, referencia 2018"},
+      {"id": "F033.XBS.FLU.N.CLP.HIST18.0.A", "short_title": "Exportaciones de bienes y servicios", "classification": {"investment": "exportacion"}, "long_title": "Exportaciones bienes y servicios a precios corrientes, serie histórica, referencia 2018"},
+      {"id": "F033.IBS.FLU.N.CLP.HIST18.0.A", "short_title": "Importaciones de bienes y servicios", "classification": {"investment": "importacion"}, "long_title": "Importaciones bienes y servicios a precios corrientes, serie histórica, referencia 2018"}
+    ]
+  },
+  "PIB per cápita por región, referencia 2018 (USD)": {
+    "classification": {
+      "indicator": "pib_per_capita",
+      "calc_mode": ["original", "prev_period", "yoy"],
+      "seasonality": "nsa",
+      "frequency": "a",
+      "price": "enc",
+      "has_activity": 0,
+      "has_region": 1,
+      "has_investment": 0
+    },
+    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_ESTADIST_REGIONAL/MN_REGIONAL1/CCNN2018_PIB_REGIONAL_PERCAPITA",
+    "series": [
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.15.0.A", "short_title": "Región de Arica y Parinacota", "classification": {"region": "arica_parinacota"}, "long_title": "PIB per cápita para la Región de Arica y Parinacota"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.01.0.A", "short_title": "Región de Tarapacá", "classification": {"region": "tarapaca"}, "long_title": "PIB per cápita para la Región de Tarapacá"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.02.0.A", "short_title": "Región de Antofagasta", "classification": {"region": "antofagasta"}, "long_title": "PIB per cápita para la Región de Antofagasta"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.03.0.A", "short_title": "Región de Atacama", "classification": {"region": "atacama"}, "long_title": "PIB per cápita para la Región de Atacama"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.04.0.A", "short_title": "Región de Coquimbo", "classification": {"region": "coquimbo"}, "long_title": "PIB per cápita para la Región de Coquimbo"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.05.0.A", "short_title": "Región de Valparaíso", "classification": {"region": "valparaiso"}, "long_title": "PIB per cápita para la Región de Valparaíso"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.13.0.A", "short_title": "Región Metropolitana de Santiago", "classification": {"region": "metropolitana"}, "long_title": "PIB per cápita para la Región Metropolitana de Santiago"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.06.0.A", "short_title": "Región del Libertador General Bernardo OHiggins", "classification": {"region": "ohiggins"}, "long_title": "PIB per cápita para la Región del Libertador General Bernardo OHiggins"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.07.0.A", "short_title": "Región del Maule", "classification": {"region": "maule"}, "long_title": "PIB per cápita para la Región del Maule"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.16.0.A", "short_title": "Región de Ñuble", "classification": {"region": "nuble"}, "long_title": "PIB per cápita para la Región de Ñuble"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.08.0.A", "short_title": "Región del Biobío", "classification": {"region": "biobio"}, "long_title": "PIB per cápita para la Región del Biobío"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.09.0.A", "short_title": "Región de La Araucanía", "classification": {"region": "araucania"}, "long_title": "PIB per cápita para la Región de La Araucanía"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.14.0.A", "short_title": "Región de Los Ríos", "classification": {"region": "los_rios"}, "long_title": "PIB per cápita para la Región de Los Ríos"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.10.0.A", "short_title": "Región de Los Lagos", "classification": {"region": "los_lagos"}, "long_title": "PIB per cápita para la Región de Los Lagos"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.11.0.A", "short_title": "Región de Aysén del General Carlos Ibáñez del Campo", "classification": {"region": "aysen"}, "long_title": "PIB per cápita para la Región de Aysén del General Carlos Ibáñez del Campo"},
+      {"id": "F035.PPCP.FLU.R.USD.2018.Z.Z.Z.12.0.A", "short_title": "Región de Magallanes y de la Antártica Chilena", "classification": {"region": "magallanes"}, "long_title": "PIB per cápita para la Región de Magallanes y de la Antártica Chilena"}
+    ]
+  },
+  "Ahorro externo, series empalmadas, referencia 2018 (miles de millones de pesos)": {
+    "classification": {
+      "indicator": "ahorro_externo",
+      "calc_mode": ["original", "prev_period", "yoy"],
+      "seasonality": "nsa",
+      "frequency": "q",
+      "price": "co",
+      "has_activity": 0,
+      "has_region": 0,
+      "has_investment": 0
+    },
+    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN2018_M3",
+    "series": [
+      {"id": "F033.AEX.FLU.N.CLP.EP18.0.T", "short_title": "Ahorro externo", "classification": {"indicator": "ahorro_externo"}, "long_title": "Ahorro externo a precios corrientes, series empalmadas, referencia 2018 (miles de millones de pesos)"}
+    ]
+  },
+  "Ahorro externo, referencia 2018 (porcentaje del PIB)": {
+    "classification": {
+      "indicator": "ahorro_externo_pib",
+      "calc_mode": ["original", "prev_period", "yoy"],
+      "seasonality": "nsa",
+      "frequency": "q",
+      "price": "co",
+      "has_activity": 0,
+      "has_region": 0,
+      "has_investment": 0
+    },
+    "source_url": "https://si3.bcentral.cl/Siete/ES/Siete/Cuadro/CAP_CCNN/MN_CCNN76/CCNN2018_M3",
+    "series": [
+      {"id": "F033.AEX.PPI.N.Z.2018.0.T", "short_title": "Ahorro externo (porcentaje del PIB)", "classification": {"indicator": "ahorro_externo_pib"}, "long_title": "Ahorro externo a precios corrientes, referencia 2018 (porcentaje del PIB)"}
     ]
   }
 }

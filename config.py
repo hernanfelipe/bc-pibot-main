@@ -69,6 +69,19 @@ INGEST_ON_START: bool = os.getenv(
     "INGEST_ON_START", "0"
 ).lower() in {"1", "true", "yes", "on"}
 
+# Patrones eStudio (plan/PLAN_EJECUCION_ESTUDIO_MAESTRO.md). Todos apagados por
+# defecto: con los flags en 0 el SSE, las tools y el ruteo son los de antes.
+# Leerlos en tiempo de llamada (import config; config.X) para poder cambiarlos en tests.
+_TRUE = {"1", "true", "yes", "on"}
+UI_EVENTS_ENABLED: bool = os.getenv("UI_EVENTS_ENABLED", "0").lower() in _TRUE          # eventos SSE tool/chart/suggestions
+CHART_TOOLS_ENABLED: bool = os.getenv("CHART_TOOLS_ENABLED", "0").lower() in _TRUE      # tool plot_series (R6)
+INSPECT_VIEW_ENABLED: bool = os.getenv("INSPECT_VIEW_ENABLED", "0").lower() in _TRUE    # tool inspect_view (R8)
+CONTEXT_WORKSPACE_ENABLED: bool = os.getenv("CONTEXT_WORKSPACE_ENABLED", "0").lower() in _TRUE  # "la serie anterior" (R3)
+GENERAL_NODE_ENABLED: bool = os.getenv("GENERAL_NODE_ENABLED", "0").lower() in _TRUE    # nodo general fuera de dominio (R5)
+ANALYSES_ENABLED: bool = os.getenv("ANALYSES_ENABLED", "0").lower() in _TRUE            # catálogo de análisis (R9)
+ANALYSES_MIN_SCORE: float = float(os.getenv("ANALYSES_MIN_SCORE", "0.5"))
+FORECAST_TOOLS_ENABLED: bool = os.getenv("FORECAST_TOOLS_ENABLED", "0").lower() in _TRUE  # reservado (R11, no implementado)
+
 STREAM_CHUNK_LOGS: bool = os.getenv(
     "STREAM_CHUNK_LOGS", "0"
 ).lower() in {"1", "true", "yes", "on"}

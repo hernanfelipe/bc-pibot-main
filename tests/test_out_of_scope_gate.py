@@ -210,6 +210,66 @@ def test_in_scope_predicate_does_not_block(question: str):
     ) is False, f"NO debió bloquearse: {question!r}"
 
 
+# ---------------------------------------------------------------------------
+# Falsos positivos de la blocklist de PERSONA
+# ---------------------------------------------------------------------------
+# La blocklist mezclaba dos cosas: temas de otro dominio (dólar, TPM) y nombres
+# de cargos. Los segundos producían falsos positivos, porque una persona puede
+# aparecer como simple referencia temporal o giro del lenguaje dentro de una
+# consulta de PIB perfectamente atendible. El caso que lo destapó:
+# "los PIB anuales cuando gobernó el presidente Boric" quedaba fuera de alcance,
+# aunque "PIB durante el gobierno de Boric" —sin el sustantivo— sí funcionaba.
+#
+# Ahora los términos de persona solo bloquean cuando la consulta NO menciona
+# PIB/IMACEC.
+
+PERSONA_CON_CONTEXTO_MACRO: List[str] = [
+    "Cuales fueron los PIB anuales cuando gobernó el presidente Boric",
+    "PIB anual durante el gobierno del presidente Boric",
+    "IMACEC bajo el gobierno de la presidenta Bachelet",
+    "cuál fue el PIB en el período del ministro de Hacienda",
+    "quién es el sector que más aportó al PIB en 2024",
+    "quiénes son los sectores que más crecieron según el IMACEC",
+    "cómo se llama la serie del PIB desestacionalizado",
+]
+
+
+@pytest.mark.parametrize("question", PERSONA_CON_CONTEXTO_MACRO, ids=[q[:46] for q in PERSONA_CON_CONTEXTO_MACRO])
+def test_persona_con_pib_o_imacec_no_bloquea(question: str):
+    """Con PIB/IMACEC presente, el cargo es contexto y la consulta debe pasar."""
+    assert _is_out_of_scope(question, {}, None, "standalone") is False, question
+
+
+PERSONA_SIN_CONTEXTO_MACRO: List[str] = [
+    "quien es la presidenta del banco central",
+    "Quienes son los consejeros del banco central",
+    "Quien es Hernán Fernandez",
+    "cuál es el sueldo del presidente del banco central",
+    "cómo se llama el gerente de estadísticas",
+]
+
+
+@pytest.mark.parametrize("question", PERSONA_SIN_CONTEXTO_MACRO, ids=[q[:46] for q in PERSONA_SIN_CONTEXTO_MACRO])
+def test_persona_sin_contexto_macro_sigue_bloqueada(question: str):
+    """Sin PIB/IMACEC, la pregunta es sobre la persona: sigue fuera de alcance."""
+    assert _is_out_of_scope(question, {}, None, "standalone") is True, question
+
+
+TEMA_AJENO_AUNQUE_MENCIONE_PIB: List[str] = [
+    "cuál fue el PIB con el dólar a 900",
+    "compara el PIB con la TPM",
+    "PIB e IPC del último trimestre",
+    "relación entre el PIB y las paridades",
+]
+
+
+@pytest.mark.parametrize("question", TEMA_AJENO_AUNQUE_MENCIONE_PIB, ids=[q[:46] for q in TEMA_AJENO_AUNQUE_MENCIONE_PIB])
+def test_tema_ajeno_bloquea_aunque_mencione_pib(question: str):
+    """La blocklist DURA mantiene precedencia absoluta: son series que el Banco
+    publica pero fuera de la base que atiende PIBot."""
+    assert _is_out_of_scope(question, {}, None, "standalone") is True, question
+
+
 @pytest.mark.parametrize(
     "norm_key,value",
     [
