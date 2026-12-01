@@ -134,8 +134,10 @@ class BDEClient:
         retries = int(os.getenv("BDE_THROTTLE_RETRIES", "3"))
         bde_timeout = int(os.getenv("BDE_TIMEOUT_SEC", "15"))
         r = None
+        if run.auth_failed:                           # ya rechazó las credenciales: no gastar otra solicitud
+            raise bde_control.InvalidCredentials(bde_control.INVALID_CREDENTIALS_MSG)
         for attempt in range(retries + 1):
-            run.budget.consume()                      # BudgetExceeded si se acabó el presupuesto
+            run.budget.consume()                    # BudgetExceeded si se acabó el presupuesto
             run.limiter.acquire()
             run.stats.add("requests", kind if attempt == 0 else "reintento")
             if attempt:
@@ -177,6 +179,9 @@ class BDEClient:
 
         # La API responde HTTP 200 con Codigo != 0 ante credenciales inválidas o
         # series inexistentes: se levanta error para que no pase como serie vacía.
+        if isinstance(payload, dict) and payload.get("Codigo") == bde_control.BDE_CODE_INVALID_CREDENTIALS:
+            run.auth_failed = True
+            raise bde_control.InvalidCredentials(bde_control.INVALID_CREDENTIALS_MSG)
         if isinstance(payload, dict) and payload.get("Codigo") not in (None, 0):
             raise RuntimeError(
                 f"BDE API error {payload.get('Codigo')}: {payload.get('Descripcion', '')}"
@@ -243,6 +248,7 @@ import logging
 import os
 import random
 import re
+import sys
 import threading
 import time
 from datetime import date
@@ -276,6 +282,15 @@ class BudgetExceeded(RuntimeError):
 
 class Throttled(RuntimeError):
     """La API bloqueó la solicitud (403/429) y se agotaron los reintentos."""
+
+
+class InvalidCredentials(RuntimeError):
+    """La API rechazó usuario/clave (Codigo -5). Corta la ejecución: las demás solicitudes no se envían."""
+
+
+# Codigo que devuelve la API BDE (HTTP 200) ante usuario o clave inválidos.
+BDE_CODE_INVALID_CREDENTIALS = -5
+INVALID_CREDENTIALS_MSG = "Credenciales BDE inválidas (Codigo -5): revisar BDE_USER/BDE_PASS"
 
 
 class RateLimiter:
@@ -345,9 +360,13 @@ class _DayCounter:
 
     @staticmethod
     def _path() -> Path:
-        from orchestrator.graph.nodes.data import _DATA_STORE_DIR
-
-        return Path(_DATA_STORE_DIR) / "_admin" / "bde_requests.json"
+        # Misma carpeta que _DATA_STORE_DIR (orchestrator/graph/nodes/data.py). No se importa el grafo: arrastra
+        # rules/, que no existe en la etapa "ingest" del Dockerfile (rompía el build). Si el grafo ya está cargado
+        # (backend, tests) se respeta su valor.
+        data_mod = sys.modules.get("orchestrator.graph.nodes.data")
+        store = getattr(data_mod, "_DATA_STORE_DIR", None) or (
+            Path(__file__).resolve().parent.parent / "memory" / "data_store")
+        return Path(store) / "_admin" / "bde_requests.json"
 
     def get(self) -> int:
         if self._redis is not None:
@@ -445,6 +464,7 @@ class _Run:
         self.limiter = RateLimiter(rps if rps is not None else _f("BDE_MAX_RPS", 3.0))
         self.budget = RequestBudget(run_max, day_max)
         self.stats = RunStats()
+        self.auth_failed = False   # la API rechazó las credenciales: no se envían más solicitudes
 
     def summary(self) -> Dict[str, Any]:
         elapsed = max(time.monotonic() - self.stats.t0, 1e-6)
@@ -462,6 +482,7 @@ class _Run:
             "presupuesto_ejecucion": self.budget.run_max,
             "presupuesto_dia": self.budget.day_max,
             "restante_dia": self.budget.remaining_day(),
+            "credenciales_invalidas": self.auth_failed,
         }
 
 
@@ -518,6 +539,8 @@ def cache_put(series_id: str, obs: Any) -> None:
 
 def classify_error(message: str) -> str:
     text = str(message or "").lower()
+    if INVALID_CREDENTIALS_MSG.lower() in text:
+        return "credenciales"
     if "presupuesto" in text or "tope" in text:
         return "presupuesto"
     if "403" in text or "429" in text or "bloqueo" in text or "forbidden" in text:
@@ -530,6 +553,8 @@ def classify_error(message: str) -> str:
 
 
 ERROR_LABELS = {
+    "credenciales": ("Credenciales BDE inválidas",
+                     "Actualiza BDE_USER/BDE_PASS (secrets de GitHub o /sync → Credenciales); no se reintenta."),
     "bloqueo": ("Bloqueo temporal de la API (403/429)", "Baja el ritmo de solicitudes o reintenta más tarde."),
     "serie_inexistente": ("Serie inexistente o no disponible (Codigo API)", "Revisa la serie en el catálogo; no se reintenta."),
     "timeout": ("Tiempo agotado", "Reintenta; si persiste, revisa la red o sube BDE_TIMEOUT_SEC."),

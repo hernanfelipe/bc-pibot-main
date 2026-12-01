@@ -18,6 +18,15 @@ Destino: repositorio de PROD `bc-pibot-main`.
 La carpeta `traspaso/` tiene la **misma estructura que el repo de PROD**: la ruta destino es la misma sin el prefijo
 `traspaso/`. No hay archivos que eliminar en PROD.
 
+## Paso 0 — Antes de empezar: credenciales BDE y rama
+- **Secret `BDE_PASS`:** en el repo de PROD, Settings → Secrets and variables → Actions, actualízalo con la clave vigente. El build
+  descarga las series y, con credenciales inválidas, **termina en rojo a propósito** con el mensaje "ERROR: credenciales BDE
+  inválidas (Codigo -5)…". Así se evita publicar una imagen sin datos.
+  - Recomendado: pasar también `BDE_USER` a un secret, para que el log de Actions lo enmascare.
+- **Rama:** trabaja en una rama del repo de PROD y haz un solo PR a `main`. Cada push a `main` despliega.
+- **Si ya pegaste antes `orchestrator/api/bde_client.py` y `orchestrator/catalog/ingest_series.py`:** vuelve a copiarlos.
+  La versión actual corrige el error `No module named 'rules'` del build (actualizada el 2026-12-01).
+
 ## Paso 1 — Archivos
 
 | ☐ | # | Abrir en GitHub (rama v2) | Pegar en PROD (ruta) | Acción | Qué trae |

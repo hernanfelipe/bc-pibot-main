@@ -1286,6 +1286,9 @@ def main():
     )
     print(json.dumps({k: v for k, v in report.items() if k not in ("cuadros", "errores")},
                      ensure_ascii=False, indent=2))
+    if (report.get("solicitudes") or {}).get("credenciales_invalidas"):   # build en rojo, no imagen sin datos
+        raise SystemExit("ERROR: credenciales BDE inválidas (Codigo -5): revisar los secrets BDE_USER/BDE_PASS "
+                         "del repositorio")
 
 
 if __name__ == "__main__":
